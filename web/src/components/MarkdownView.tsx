@@ -4,7 +4,88 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
-import { Check, Copy } from "lucide-react";
+import { Check, Copy, Download, FileText, Folder } from "lucide-react";
+import { withAuthUrl } from "../api";
+
+interface MarkdownViewProps {
+  content: string;
+  projectPath?: string;
+  onOpenWorkspaceFile?: (absPath: string, isDir: boolean) => void;
+}
+
+const DOWNLOAD_EXT_RE =
+  /\.(zip|tar|gz|tgz|bz2|xz|7z|rar|pdf|pt|pth|safetensors|ckpt|onnx|bin|npy|npz|parquet|xlsx|xls|docx|doc|pptx|ppt|mp4|mov|webm|mp3|wav|png|jpe?g|gif|webp|avif)$/i;
+
+function safeUrlTransform(url: string): string {
+  const trimmed = (url || "").trim();
+  if (!trimmed) return "";
+  // Allow http(s), mailto, tel, file:// (handled by our workspace resolver), anchors, and relative paths
+  if (/^(https?:|mailto:|tel:|file:)/i.test(trimmed)) return trimmed;
+  if (/^[a-z][a-z0-9+.-]*:/i.test(trimmed)) return ""; // block javascript:, vbscript:, data:, etc.
+  return trimmed;
+}
+
+function normalizePosixPath(raw: string): string {
+  const parts = raw.split("/");
+  const stack: string[] = [];
+  for (const part of parts) {
+    if (!part || part === ".") continue;
+    if (part === "..") {
+      if (stack.length > 0) stack.pop();
+    } else {
+      stack.push(part);
+    }
+  }
+  return "/" + stack.join("/");
+}
+
+function resolveWorkspaceHref(
+  href: string | undefined,
+  projectPath?: string
+): { absPath: string; isDir: boolean; filename: string } | null {
+  if (!href) return null;
+  const trimmed = href.trim();
+  if (
+    !trimmed ||
+    trimmed.startsWith("#") ||
+    /^(https?:|mailto:|tel:)/i.test(trimmed) ||
+    trimmed.startsWith("/api/")
+  ) {
+    return null;
+  }
+
+  // Strip line-number fragments like #L10-L20 and query params
+  const withoutHash = trimmed.split("#")[0].split("?")[0];
+  if (!withoutHash) return null;
+
+  let decoded = withoutHash;
+  try {
+    decoded = decodeURIComponent(withoutHash);
+  } catch {
+    // keep raw if malformed percent encoding
+  }
+
+  const isDir = decoded.endsWith("/");
+  let resolved = "";
+
+  if (/^file:\/\//i.test(decoded)) {
+    resolved = decoded.replace(/^file:\/\//i, "");
+    // Handle file://localhost/Users/...
+    if (resolved.startsWith("localhost/")) resolved = resolved.slice("localhost".length);
+    if (!resolved.startsWith("/")) resolved = "/" + resolved;
+  } else if (decoded.startsWith("/")) {
+    resolved = decoded;
+  } else if (projectPath) {
+    const base = projectPath.replace(/\/+$/, "");
+    resolved = `${base}/${decoded}`;
+  } else {
+    return null;
+  }
+
+  const absPath = normalizePosixPath(resolved);
+  const filename = absPath.split("/").filter(Boolean).pop() || absPath;
+  return { absPath, isDir, filename };
+}
 
 function extractText(node: React.ReactNode): string {
   if (typeof node === "string") return node;
@@ -62,12 +143,17 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
   );
 }
 
-export const MarkdownView = React.memo(function MarkdownView({ content }: { content: string }) {
+export const MarkdownView = React.memo(function MarkdownView({
+  content,
+  projectPath,
+  onOpenWorkspaceFile,
+}: MarkdownViewProps) {
   return (
     <div className="rs-prose">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex, [rehypeHighlight, { ignoreMissing: true }]]}
+        urlTransform={safeUrlTransform}
         components={{
           pre({ children }) {
             const child = React.Children.only(children) as React.ReactElement<{
@@ -80,6 +166,49 @@ export const MarkdownView = React.memo(function MarkdownView({ content }: { cont
             return <pre>{children}</pre>;
           },
           a({ href, children }) {
+            const localTarget = resolveWorkspaceHref(href, projectPath);
+            if (localTarget) {
+              const labelIsDir = extractText(children).trim().endsWith("/");
+              const isDir = localTarget.isDir || labelIsDir;
+              const downloadUrl = withAuthUrl(
+                `/api/files/raw?path=${encodeURIComponent(localTarget.absPath)}&download=1`
+              );
+              const isDownloadable = !isDir && DOWNLOAD_EXT_RE.test(localTarget.filename);
+
+              if (isDownloadable || (!isDir && !onOpenWorkspaceFile)) {
+                return (
+                  <a
+                    href={downloadUrl}
+                    download={localTarget.filename}
+                    title={`点击下载 ${localTarget.absPath}`}
+                    className="inline-flex items-center gap-1 align-baseline"
+                  >
+                    <Download className="w-3.5 h-3.5 inline shrink-0" />
+                    <span>{children}</span>
+                  </a>
+                );
+              }
+
+              return (
+                <a
+                  href={isDir ? "#" : downloadUrl}
+                  title={`在右侧文件面板打开 ${localTarget.absPath}`}
+                  onClick={(e) => {
+                    e.preventDefault();
+                    onOpenWorkspaceFile?.(localTarget.absPath, isDir);
+                  }}
+                  className="inline-flex items-center gap-1 align-baseline cursor-pointer"
+                >
+                  {isDir ? (
+                    <Folder className="w-3.5 h-3.5 inline shrink-0" />
+                  ) : (
+                    <FileText className="w-3.5 h-3.5 inline shrink-0" />
+                  )}
+                  <span>{children}</span>
+                </a>
+              );
+            }
+
             return (
               <a href={href} target="_blank" rel="noreferrer">
                 {children}

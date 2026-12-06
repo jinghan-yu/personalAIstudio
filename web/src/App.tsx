@@ -85,6 +85,11 @@ export function App() {
     typeof window !== "undefined" ? window.innerWidth >= 1280 : false
   );
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("assistant");
+  const [fileNavTarget, setFileNavTarget] = useState<{
+    path: string;
+    isDir: boolean;
+    seq: number;
+  } | null>(null);
   const [assistantPendingCount, setAssistantPendingCount] = useState(0);
   const [assistantRefreshTick, setAssistantRefreshTick] = useState(0);
   const [notifyOpen, setNotifyOpen] = useState(false);
@@ -453,6 +458,13 @@ export function App() {
     setInspectorOpen(true);
     refreshAssistant();
   };
+
+  const handleOpenWorkspaceFile = useCallback((absPath: string, isDir: boolean) => {
+    setMobileSidebarOpen(false);
+    setInspectorTab("files");
+    setInspectorOpen(true);
+    setFileNavTarget({ path: absPath, isDir, seq: Date.now() });
+  }, []);
 
   const handleSelectProject = (projectPath: string) => {
     streamCloseRef.current?.();
@@ -844,6 +856,7 @@ export function App() {
           onRemoveAttachment={(p) =>
             setPendingAttachments((prev) => prev.filter((a) => a.path !== p))
           }
+          onOpenWorkspaceFile={handleOpenWorkspaceFile}
         />
       </main>
 
@@ -860,6 +873,7 @@ export function App() {
             activeTab={inspectorTab}
             assistantPendingCount={assistantPendingCount}
             assistantRefreshTrigger={assistantRefreshTick}
+            fileNavTarget={fileNavTarget}
             onTabChange={setInspectorTab}
             onOpenAssistantChat={handleOpenAssistantChat}
             onOpenNotify={() => setNotifyOpen(true)}
@@ -892,6 +906,7 @@ export function App() {
             activeTab={inspectorTab}
             assistantPendingCount={assistantPendingCount}
             assistantRefreshTrigger={assistantRefreshTick}
+            fileNavTarget={fileNavTarget}
             onTabChange={setInspectorTab}
             onOpenAssistantChat={handleOpenAssistantChat}
             onOpenNotify={() => setNotifyOpen(true)}

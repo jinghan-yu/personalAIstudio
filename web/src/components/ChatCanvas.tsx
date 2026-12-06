@@ -68,6 +68,7 @@ interface ChatCanvasProps {
   onStop: () => void;
   onUploadFiles: (files: FileList | File[]) => void;
   onRemoveAttachment: (path: string) => void;
+  onOpenWorkspaceFile?: (absPath: string, isDir: boolean) => void;
 }
 
 function ThinkingCard({ thinking, isRunning }: { thinking: string; isRunning: boolean }) {
@@ -280,6 +281,7 @@ export function ChatCanvas({
   onStop,
   onUploadFiles,
   onRemoveAttachment,
+  onOpenWorkspaceFile,
 }: ChatCanvasProps) {
   const [input, setInput] = useState("");
   const [isDragging, setIsDragging] = useState(false);
@@ -917,7 +919,11 @@ export function ChatCanvas({
                   )}
 
                   {msg.content ? (
-                    <MarkdownView content={msg.content} />
+                    <MarkdownView
+                      content={msg.content}
+                      projectPath={selectedProjectPath}
+                      onOpenWorkspaceFile={onOpenWorkspaceFile}
+                    />
                   ) : running ? (
                     <div className="flex items-center gap-1.5 py-2" style={{ color: "var(--text-muted)" }}>
                       <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-bounce" />

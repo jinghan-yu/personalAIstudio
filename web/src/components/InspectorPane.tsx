@@ -47,6 +47,7 @@ interface InspectorPaneProps {
   activeTab?: InspectorTab;
   assistantPendingCount?: number;
   assistantRefreshTrigger?: number;
+  fileNavTarget?: { path: string; isDir: boolean; seq: number } | null;
   onTabChange?: (tab: InspectorTab) => void;
   onOpenAssistantChat: () => void;
   onOpenNotify: () => void;
@@ -147,6 +148,7 @@ export function InspectorPane({
   activeTab,
   assistantPendingCount = 0,
   assistantRefreshTrigger = 0,
+  fileNavTarget,
   onTabChange,
   onOpenAssistantChat,
   onOpenNotify,
@@ -193,6 +195,56 @@ export function InspectorPane({
     setSelectedDiffFile(null);
     setDiffText("");
   }, [projectPath]);
+
+  // Jump directly to a workspace file or directory clicked in chat Markdown links
+  useEffect(() => {
+    if (!fileNavTarget || !fileNavTarget.path) return;
+    if (fileNavTarget.isDir) {
+      setPreviewFile(null);
+      setCurrentDir(fileNavTarget.path);
+      return;
+    }
+    let alive = true;
+    setLoadingPreview(true);
+    api
+      .fileContent(fileNavTarget.path)
+      .then((res) => {
+        if (!alive) return;
+        setPreviewFile(res);
+        const parent = fileNavTarget.path.split("/").slice(0, -1).join("/");
+        if (parent && parent.startsWith(projectPath)) setCurrentDir(parent);
+      })
+      .catch(async (err) => {
+        if (!alive) return;
+        // Fallback: links to directories without a trailing slash (e.g. file:///.../paper)
+        if (projectPath && fileNavTarget.path.startsWith(projectPath)) {
+          try {
+            const dirRes = await api.fileTree(projectPath, fileNavTarget.path);
+            if (!alive) return;
+            setPreviewFile(null);
+            setEntries(dirRes.entries);
+            setCurrentDir(dirRes.cwd);
+            return;
+          } catch {
+            // not a readable directory inside current project
+          }
+        }
+        setPreviewFile({
+          path: fileNavTarget.path,
+          name: fileNavTarget.path.split("/").pop() || fileNavTarget.path,
+          mimeType: "text/plain",
+          isBinary: false,
+          size: 0,
+          content: err instanceof Error ? err.message : "无法读取该文件",
+        });
+      })
+      .finally(() => {
+        if (alive) setLoadingPreview(false);
+      });
+    return () => {
+      alive = false;
+    };
+  }, [fileNavTarget, projectPath]);
 
   const loadTree = async (dir: string) => {
     if (!projectPath) return;
@@ -591,7 +643,17 @@ export function InspectorPane({
               </span>
             </div>
 
-            {!previewFile && (
+            {previewFile ? (
+              <a
+                href={withAuthUrl(`/api/files/raw?path=${encodeURIComponent(previewFile.path)}&download=1`)}
+                download={previewFile.name}
+                title={`下载 ${previewFile.name}`}
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium bg-blue-600/90 hover:bg-blue-500 text-white transition-colors shrink-0"
+              >
+                <Download className="w-3.5 h-3.5" />
+                <span>下载</span>
+              </a>
+            ) : (
               <div className="flex items-center gap-1 shrink-0">
                 <button
                   type="button"
