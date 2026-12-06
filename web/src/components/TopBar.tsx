@@ -60,7 +60,7 @@ export function TopBar({
         : "var(--text-secondary)";
   return (
     <header
-      className="shrink-0 pt-safe z-20"
+      className="shrink-0 pt-safe z-20 overflow-hidden"
       style={{
         backgroundColor: "var(--bg-canvas)",
         borderBottom: "1px solid var(--border-subtle)",

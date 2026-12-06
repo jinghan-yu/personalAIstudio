@@ -75,7 +75,7 @@ function ThinkingCard({ thinking, isRunning }: { thinking: string; isRunning: bo
   const [open, setOpen] = useState(false);
   return (
     <div
-      className="mb-2.5 rounded-xl overflow-hidden text-[12.5px]"
+      className="mb-2.5 rounded-xl overflow-hidden text-[12.5px] min-w-0 max-w-full"
       style={{
         backgroundColor: "var(--bg-surface-2)",
         border: "1px solid var(--border-subtle)",
@@ -84,7 +84,7 @@ function ThinkingCard({ thinking, isRunning }: { thinking: string; isRunning: bo
       <button
         type="button"
         onClick={() => setOpen((v) => !v)}
-        className="w-full px-3 py-2 flex items-center gap-2 text-left cursor-pointer hover:bg-white/5 transition-colors"
+        className="w-full min-w-0 px-3 py-2 flex items-center gap-2 text-left cursor-pointer hover:bg-white/5 transition-colors"
         style={{ color: "var(--text-secondary)" }}
       >
         {isRunning ? (
@@ -92,14 +92,14 @@ function ThinkingCard({ thinking, isRunning }: { thinking: string; isRunning: bo
         ) : (
           <Brain className="w-3.5 h-3.5 text-purple-400 shrink-0" />
         )}
-        <span className="font-medium flex-1">
+        <span className="font-medium flex-1 min-w-0 truncate">
           {isRunning ? "正在深度思考..." : "查看思考过程"}
         </span>
-        {open ? <ChevronDown className="w-3.5 h-3.5" /> : <ChevronRight className="w-3.5 h-3.5" />}
+        {open ? <ChevronDown className="w-3.5 h-3.5 shrink-0" /> : <ChevronRight className="w-3.5 h-3.5 shrink-0" />}
       </button>
       {open && (
         <div
-          className="px-3.5 py-2.5 whitespace-pre-wrap font-mono text-[12px] leading-relaxed max-h-[260px] overflow-y-auto"
+          className="px-3.5 py-2.5 whitespace-pre-wrap break-words [overflow-wrap:anywhere] font-mono text-[12px] leading-relaxed max-h-[260px] overflow-y-auto overflow-x-hidden"
           style={{
             borderTop: "1px solid var(--border-subtle)",
             color: "var(--text-secondary)",
@@ -134,7 +134,7 @@ function ToolStepsGroup({ tools, isRunning }: { tools: ToolEvent[]; isRunning: b
 
   return (
     <div
-      className="my-1 rounded-xl overflow-hidden text-[12px]"
+      className="my-1 rounded-xl overflow-hidden text-[12px] min-w-0 max-w-full"
       style={{
         backgroundColor: "var(--bg-surface-2)",
         border: "1px solid var(--border-subtle)",
@@ -143,7 +143,7 @@ function ToolStepsGroup({ tools, isRunning }: { tools: ToolEvent[]; isRunning: b
       <button
         type="button"
         onClick={() => setExpanded((v) => !v)}
-        className="w-full px-3 py-2 flex items-center gap-2 text-left hover:bg-white/5 transition-colors cursor-pointer"
+        className="w-full min-w-0 px-3 py-2 flex items-center gap-2 text-left hover:bg-white/5 transition-colors cursor-pointer"
       >
         {runningTool ? (
           <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400 shrink-0" />
@@ -157,7 +157,7 @@ function ToolStepsGroup({ tools, isRunning }: { tools: ToolEvent[]; isRunning: b
           {runningTool ? `执行中（第 ${tools.length} 步）` : `已执行 ${tools.length} 个步骤`}
         </span>
 
-        <span className="font-mono text-[11px] truncate flex-1" style={{ color: "var(--text-muted)" }}>
+        <span className="font-mono text-[11px] truncate flex-1 min-w-0" style={{ color: "var(--text-muted)" }}>
           {runningTool ? runningTool.title : summaryCounts}
         </span>
 
@@ -197,7 +197,7 @@ function ToolEventCard({ tool, isParentRunning }: { tool: ToolEvent; isParentRun
 
   return (
     <div
-      className="rounded-xl overflow-hidden text-[12px]"
+      className="rounded-xl overflow-hidden text-[12px] min-w-0 max-w-full"
       style={{
         backgroundColor: "var(--bg-surface)",
         border: "1px solid var(--border-subtle)",
@@ -206,7 +206,7 @@ function ToolEventCard({ tool, isParentRunning }: { tool: ToolEvent; isParentRun
       <button
         type="button"
         onClick={() => hasDetails && setOpen((v) => !v)}
-        className={`w-full px-3 py-2 flex items-center gap-2 text-left ${
+        className={`w-full min-w-0 px-3 py-2 flex items-center gap-2 text-left ${
           hasDetails ? "cursor-pointer hover:bg-white/5" : "cursor-default"
         } transition-colors`}
       >
@@ -218,7 +218,7 @@ function ToolEventCard({ tool, isParentRunning }: { tool: ToolEvent; isParentRun
           <CheckCircle2 className="w-3.5 h-3.5 text-emerald-400 shrink-0" />
         )}
         <Icon className="w-3.5 h-3.5 shrink-0 opacity-75" />
-        <span className="font-mono truncate flex-1" style={{ color: "var(--text-primary)" }}>
+        <span className="font-mono truncate flex-1 min-w-0" style={{ color: "var(--text-primary)" }}>
           {tool.title}
         </span>
         {hasDetails && (
@@ -548,8 +548,11 @@ export function ChatCanvas({
       )}
 
       {/* Scrollable Message Canvas */}
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 sm:px-6 py-5">
-        <div className="max-w-[820px] w-full min-w-0 mx-auto space-y-6">
+      <div
+        ref={scrollRef}
+        className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-x-none overscroll-y-contain touch-pan-y px-3 sm:px-6 py-5"
+      >
+        <div className="max-w-[820px] w-full min-w-0 mx-auto space-y-6 overflow-x-clip">
           {messages.length === 0 ? (
             isAssistantEmpty ? (
               <div className="min-h-[58vh] flex flex-col items-center justify-center py-8 px-3">
@@ -946,9 +949,9 @@ export function ChatCanvas({
       </div>
 
       {/* Floating Composer */}
-      <div className="shrink-0 px-3 sm:px-6 pb-3 sm:pb-4 pt-1 pb-safe">
+      <div className="shrink-0 px-3 sm:px-6 pb-3 sm:pb-4 pt-1 pb-safe overflow-x-hidden">
         <div
-          className="max-w-[820px] mx-auto rounded-2xl shadow-lg transition-all"
+          className="max-w-[820px] w-full min-w-0 mx-auto rounded-2xl shadow-lg transition-all overflow-hidden"
           style={{
             backgroundColor: "var(--bg-surface)",
             border: "1px solid var(--border-strong)",
@@ -1014,14 +1017,14 @@ export function ChatCanvas({
             />
 
             {/* Row 1 on mobile (Attachment + Voice + Engine + Auto), merged into single left wrap on desktop */}
-            <div className="flex items-center justify-between gap-1.5 sm:justify-start sm:flex-wrap sm:min-w-0 sm:flex-1">
-              <div className="flex items-center gap-1 sm:gap-1.5">
+            <div className="flex items-center justify-between gap-1 sm:gap-1.5 min-w-0 sm:justify-start sm:flex-wrap sm:flex-1">
+              <div className="flex items-center gap-0.5 sm:gap-1.5 min-w-0">
                 <button
                   type="button"
                   disabled={uploading}
                   onClick={() => fileInputRef.current?.click()}
                   title="上传图片或论文 PDF"
-                  className="p-2 rounded-xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer disabled:opacity-40"
+                  className="p-1.5 sm:p-2 rounded-xl hover:bg-white/10 active:scale-95 transition-all cursor-pointer disabled:opacity-40 shrink-0"
                   style={{ color: "var(--text-secondary)" }}
                 >
                   {uploading ? (
@@ -1036,7 +1039,7 @@ export function ChatCanvas({
                     type="button"
                     onClick={toggleVoice}
                     title={listening ? "点击停止语音输入" : "语音输入（支持中英文）"}
-                    className={`p-2 rounded-xl active:scale-95 transition-all cursor-pointer ${
+                    className={`p-1.5 sm:p-2 rounded-xl active:scale-95 transition-all cursor-pointer shrink-0 ${
                       listening
                         ? "bg-red-500/20 text-red-400 animate-pulse"
                         : "hover:bg-white/10"
@@ -1052,7 +1055,7 @@ export function ChatCanvas({
                 )}
 
                 <div
-                  className="inline-flex items-center rounded-xl p-0.5 gap-0.5"
+                  className="inline-flex items-center rounded-xl p-0.5 gap-0.5 shrink-0"
                   style={{
                     backgroundColor: "var(--bg-surface-2)",
                     border: "1px solid var(--border-subtle)",
@@ -1065,7 +1068,7 @@ export function ChatCanvas({
                         key={eng}
                         type="button"
                         onClick={() => onSelectEngine(eng)}
-                        className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[12px] sm:text-[11.5px] font-medium transition-all cursor-pointer"
+                        className="inline-flex items-center gap-1 rounded-lg px-1.5 sm:px-2 py-1 text-[11.5px] font-medium transition-all cursor-pointer"
                         style={{
                           backgroundColor: active ? "var(--bg-surface)" : "transparent",
                           color: active ? "var(--text-primary)" : "var(--text-muted)",
@@ -1317,7 +1320,7 @@ export function ChatCanvas({
 
       {/* Native iOS Bottom Sheet / Desktop Modal: Project Folder Switcher */}
       <div
-        className={`fixed inset-0 z-50 flex items-end sm:items-center justify-center transition-opacity duration-250 rs-drawer-ease ${
+        className={`fixed inset-0 z-50 overflow-hidden flex items-end sm:items-center justify-center transition-opacity duration-250 rs-drawer-ease ${
           projectPickerOpen ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
         }`}
       >

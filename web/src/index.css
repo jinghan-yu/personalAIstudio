@@ -34,6 +34,7 @@
     position: fixed;
     inset: 0;
     width: 100%;
+    max-width: 100%;
     height: 100%;
     margin: 0;
     padding: 0;
@@ -42,6 +43,7 @@
     font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", sans-serif;
     overflow: hidden;
     overscroll-behavior: none;
+    touch-action: manipulation;
     -webkit-tap-highlight-color: transparent;
   }
 }
@@ -111,6 +113,13 @@
 .rs-prose > *:last-child {
   margin-bottom: 0;
 }
+.rs-prose p,
+.rs-prose li,
+.rs-prose blockquote {
+  max-width: 100%;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
 .rs-prose p {
   margin: 0.65em 0;
 }
@@ -152,10 +161,8 @@
 .rs-prose table {
   width: 100%;
   border-collapse: collapse;
-  margin: 0.9em 0;
+  margin: 0;
   font-size: 13px;
-  display: block;
-  overflow-x: auto;
 }
 .rs-prose th,
 .rs-prose td {
@@ -182,8 +189,11 @@
   margin: 1.2em 0;
 }
 .rs-prose .katex-display {
+  max-width: 100%;
   overflow-x: auto;
   overflow-y: hidden;
+  overscroll-behavior-x: contain;
+  touch-action: pan-x pan-y;
   padding: 0.4em 0;
 }
 

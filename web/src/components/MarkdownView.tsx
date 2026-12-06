@@ -113,7 +113,7 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
 
   return (
     <div
-      className="my-3 overflow-hidden rounded-xl border"
+      className="my-3 max-w-full min-w-0 overflow-hidden rounded-xl border"
       style={{
         backgroundColor: "var(--code-bg)",
         borderColor: "var(--border-subtle)",
@@ -136,7 +136,7 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
           <span>{copied ? "已复制" : "复制"}</span>
         </button>
       </div>
-      <pre className="m-0 overflow-x-auto p-3.5 text-[12.5px] leading-[1.6] font-mono">
+      <pre className="m-0 max-w-full overflow-x-auto overscroll-x-contain touch-pan-x p-3.5 text-[12.5px] leading-[1.6] font-mono">
         <code className={className}>{children}</code>
       </pre>
     </div>
@@ -149,12 +149,19 @@ export const MarkdownView = React.memo(function MarkdownView({
   onOpenWorkspaceFile,
 }: MarkdownViewProps) {
   return (
-    <div className="rs-prose">
+    <div className="rs-prose w-full max-w-full min-w-0">
       <ReactMarkdown
         remarkPlugins={[remarkGfm, remarkMath]}
         rehypePlugins={[rehypeKatex, [rehypeHighlight, { ignoreMissing: true }]]}
         urlTransform={safeUrlTransform}
         components={{
+          table({ children }) {
+            return (
+              <div className="my-3 w-full max-w-full overflow-x-auto overscroll-x-contain touch-pan-x">
+                <table>{children}</table>
+              </div>
+            );
+          },
           pre({ children }) {
             const child = React.Children.only(children) as React.ReactElement<{
               className?: string;

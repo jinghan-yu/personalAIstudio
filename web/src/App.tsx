@@ -768,7 +768,7 @@ export function App() {
 
   return (
     <div
-      className="h-full w-full flex overflow-hidden"
+      className="h-full w-full flex overflow-hidden overscroll-none"
       style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
     >
       {/* Desktop Left Sidebar */}
@@ -780,7 +780,7 @@ export function App() {
       <div
         onTouchStart={onDrawerTouchStart}
         onTouchEnd={onLeftDrawerTouchEnd}
-        className={`lg:hidden fixed inset-0 z-40 flex transition-opacity duration-300 rs-drawer-ease ${
+        className={`lg:hidden fixed inset-0 z-40 flex overflow-hidden transition-opacity duration-300 rs-drawer-ease ${
           mobileSidebarOpen ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
         }`}
       >
@@ -891,11 +891,15 @@ export function App() {
       <div
         onTouchStart={onDrawerTouchStart}
         onTouchEnd={onRightDrawerTouchEnd}
-        className={`lg:hidden fixed inset-0 z-40 transform transition-transform duration-300 rs-drawer-ease will-change-transform ${
-          inspectorOpen ? "translate-x-0 pointer-events-auto" : "translate-x-full pointer-events-none"
+        className={`lg:hidden fixed inset-0 z-40 overflow-hidden ${
+          inspectorOpen ? "pointer-events-auto" : "pointer-events-none"
         }`}
       >
-        <div className="w-full h-full shadow-2xl">
+        <div
+          className={`w-full h-full shadow-2xl transform transition-transform duration-300 rs-drawer-ease will-change-transform ${
+            inspectorOpen ? "translate-x-0" : "translate-x-full"
+          }`}
+        >
           <InspectorPane
             userRole={user.role}
             projectPath={selectedProjectPath}
