@@ -1,0 +1,16 @@
+[Unit]
+Description=Research Studio AI Workbench
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=YOUR_LINUX_USER
+WorkingDirectory=/ABSOLUTE/PATH/TO/research-studio/server
+Environment=PATH=/usr/local/bin:/usr/bin:/bin:/home/YOUR_LINUX_USER/.local/bin
+ExecStart=/usr/bin/env node /ABSOLUTE/PATH/TO/research-studio/server/dist/index.js
+Restart=always
+RestartSec=3
+
+[Install]
+WantedBy=multi-user.target

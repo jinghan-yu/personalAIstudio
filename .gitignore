@@ -1,0 +1,8 @@
+node_modules/
+dist/
+server/.env
+server/data/
+*.log
+.DS_Store
+.vscode/
+.idea/

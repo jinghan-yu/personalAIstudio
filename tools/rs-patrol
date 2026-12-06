@@ -1,0 +1,38 @@
+#!/usr/bin/env python3
+import argparse, json, os, sys, urllib.request
+
+url = os.environ.get("RS_INTERNAL_URL", "http://127.0.0.1:8787") + "/api/internal/patrol"
+token = os.environ.get("RS_INTERNAL_TOKEN", "")
+owner = os.environ.get("RS_OWNER", "")
+thread_id = os.environ.get("RS_THREAD_ID", "")
+engine = os.environ.get("RS_ENGINE", "")
+model = os.environ.get("RS_MODEL", "")
+
+if not token or not owner:
+    print("rs-patrol must be called from inside a Research Studio agent session.", file=sys.stderr)
+    sys.exit(1)
+
+p = argparse.ArgumentParser(prog="rs-patrol")
+sub = p.add_subparsers(dest="action", required=True)
+add = sub.add_parser("add")
+add.add_argument("--every", type=int, default=30, help="Interval in minutes")
+add.add_argument("--name", default="")
+add.add_argument("--prompt", required=True)
+sub.add_parser("list")
+stop = sub.add_parser("stop")
+stop.add_argument("id", nargs="?", default="")
+
+args = p.parse_args()
+body = {"action": args.action, "owner": owner, "threadId": thread_id, "engine": engine, "model": model}
+if args.action == "add":
+    body.update({"intervalMinutes": args.every, "name": args.name, "prompt": args.prompt})
+elif args.action == "stop" and args.id:
+    body["id"] = args.id
+
+req = urllib.request.Request(
+    url,
+    data=json.dumps(body).encode(),
+    headers={"Content-Type": "application/json", "X-RS-Internal-Token": token},
+)
+with urllib.request.urlopen(req, timeout=10) as r:
+    print(r.read().decode())

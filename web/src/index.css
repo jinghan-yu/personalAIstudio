@@ -1,0 +1,211 @@
+@import "tailwindcss";
+@import "katex/dist/katex.min.css";
+
+@layer base {
+  :root {
+    --bg-canvas: #f8f9fb;
+    --bg-sidebar: #f1f3f7;
+    --bg-surface: #ffffff;
+    --bg-surface-2: #f3f4f8;
+    --border-subtle: rgba(15, 23, 42, 0.09);
+    --border-strong: rgba(15, 23, 42, 0.16);
+    --text-primary: #0f172a;
+    --text-secondary: #475569;
+    --text-muted: #94a3b8;
+    --code-bg: #0f131a;
+  }
+
+  .dark {
+    --bg-canvas: #0d0f13;
+    --bg-sidebar: #11141b;
+    --bg-surface: #161a23;
+    --bg-surface-2: #1d222e;
+    --border-subtle: rgba(255, 255, 255, 0.075);
+    --border-strong: rgba(255, 255, 255, 0.14);
+    --text-primary: #eef2f8;
+    --text-secondary: #9aa5b8;
+    --text-muted: #647084;
+    --code-bg: #0a0c10;
+  }
+
+  html,
+  body,
+  #root {
+    position: fixed;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    margin: 0;
+    padding: 0;
+    background-color: var(--bg-canvas);
+    color: var(--text-primary);
+    font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "PingFang SC", "Hiragino Sans GB", sans-serif;
+    overflow: hidden;
+    overscroll-behavior: none;
+    -webkit-tap-highlight-color: transparent;
+  }
+}
+
+.pt-safe {
+  padding-top: env(safe-area-inset-top, 0px);
+}
+/* iOS standalone PWA (black-translucent / Liquid Glass) applies a progressive top status-bar blur
+   that extends ~16-20px below safe-area-inset-top; clear it cleanly so top nav text stays razor sharp. */
+@media (display-mode: standalone) and (max-width: 1023px) {
+  .pt-safe {
+    padding-top: calc(env(safe-area-inset-top, 0px) + 24px);
+  }
+}
+.pb-safe {
+  padding-bottom: max(env(safe-area-inset-bottom, 0px), 6px);
+}
+
+/* Refined macOS-style scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(148, 163, 184, 0.25);
+  border-radius: 9999px;
+}
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(148, 163, 184, 0.45);
+}
+
+/* Markdown & Prose styling */
+.rs-prose {
+  font-size: 15.5px;
+  line-height: 1.72;
+  color: var(--text-primary);
+  word-break: break-word;
+}
+@media (min-width: 640px) {
+  .rs-prose {
+    font-size: 14.5px;
+    line-height: 1.7;
+  }
+}
+
+/* Native iOS-style silky drawer / sheet animations */
+.rs-drawer-ease {
+  transition-timing-function: cubic-bezier(0.32, 0.72, 0, 1);
+}
+
+.no-scrollbar::-webkit-scrollbar {
+  display: none;
+}
+.no-scrollbar {
+  -ms-overflow-style: none;
+  scrollbar-width: none;
+}
+.rs-prose > *:first-child {
+  margin-top: 0;
+}
+.rs-prose > *:last-child {
+  margin-bottom: 0;
+}
+.rs-prose p {
+  margin: 0.65em 0;
+}
+.rs-prose h1,
+.rs-prose h2,
+.rs-prose h3,
+.rs-prose h4 {
+  font-weight: 600;
+  letter-spacing: -0.015em;
+  margin-top: 1.25em;
+  margin-bottom: 0.5em;
+  line-height: 1.35;
+}
+.rs-prose h1 { font-size: 1.35em; }
+.rs-prose h2 { font-size: 1.18em; }
+.rs-prose h3 { font-size: 1.05em; }
+.rs-prose ul,
+.rs-prose ol {
+  margin: 0.6em 0;
+  padding-left: 1.45em;
+}
+.rs-prose ul { list-style-type: disc; }
+.rs-prose ol { list-style-type: decimal; }
+.rs-prose li { margin: 0.28em 0; }
+.rs-prose blockquote {
+  margin: 0.8em 0;
+  padding: 0.45em 0.9em;
+  border-left: 3px solid rgba(96, 165, 250, 0.6);
+  background: var(--bg-surface-2);
+  border-radius: 0 8px 8px 0;
+  color: var(--text-secondary);
+}
+.rs-prose a {
+  color: #60a5fa;
+  text-decoration: underline;
+  text-underline-offset: 2px;
+}
+.rs-prose table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0.9em 0;
+  font-size: 13px;
+  display: block;
+  overflow-x: auto;
+}
+.rs-prose th,
+.rs-prose td {
+  border: 1px solid var(--border-subtle);
+  padding: 6px 10px;
+  text-align: left;
+}
+.rs-prose th {
+  background: var(--bg-surface-2);
+  font-weight: 600;
+}
+.rs-prose :not(pre) > code {
+  font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, monospace;
+  font-size: 0.86em;
+  padding: 0.14em 0.42em;
+  border-radius: 5px;
+  background: var(--bg-surface-2);
+  border: 1px solid var(--border-subtle);
+}
+.rs-prose hr {
+  border: none;
+  border-top: 1px solid var(--border-subtle);
+  margin: 1.2em 0;
+}
+.rs-prose .katex-display {
+  overflow-x: auto;
+  overflow-y: hidden;
+  padding: 0.4em 0;
+}
+
+/* Highlight.js dark theme tokens (works nicely inside dark code cards in both light/dark modes) */
+.hljs {
+  color: #e2e8f0;
+  background: transparent;
+}
+.hljs-comment,
+.hljs-quote { color: #64748b; font-style: italic; }
+.hljs-keyword,
+.hljs-selector-tag,
+.hljs-subst { color: #c084fc; }
+.hljs-number,
+.hljs-literal,
+.hljs-variable,
+.hljs-template-variable { color: #f59e0b; }
+.hljs-string,
+.hljs-doctag { color: #34d399; }
+.hljs-title,
+.hljs-section,
+.hljs-selector-id { color: #60a5fa; }
+.hljs-type,
+.hljs-class .hljs-title,
+.hljs-built_in { color: #38bdf8; }
+.hljs-attribute,
+.hljs-name,
+.hljs-tag { color: #fb7185; }
+.hljs-addition { color: #4ade80; background: rgba(74, 222, 128, 0.12); }
+.hljs-deletion { color: #f87171; background: rgba(248, 113, 113, 0.12); }

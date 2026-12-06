@@ -1,0 +1,9 @@
+# Optional Caddy reverse proxy (automatic Let's Encrypt HTTPS + SSE streaming)
+# Replace studio.example.com with your domain (or <vps-ip-dashes>.sslip.io)
+# Replace 100.x.y.z:8787 with your host's Tailscale IP or localhost:8787
+
+studio.example.com {
+    reverse_proxy 100.x.y.z:8787 {
+        flush_interval -1
+    }
+}

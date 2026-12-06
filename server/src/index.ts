@@ -1,0 +1,280 @@
+import { randomUUID } from "node:crypto";
+import { existsSync } from "node:fs";
+import { hostname } from "node:os";
+import path from "node:path";
+import cors from "cors";
+import express, { ErrorRequestHandler } from "express";
+import { authenticate, login, logout } from "./auth";
+import { corsOrigin, frontendDir, loadTerminalShortcuts, port, verifyInternalToken } from "./config";
+import {
+  attachmentsFor, content, createProject, gitDiff, gitStatus, projectDirectory, projects, raw, tree, upload, workspacePath,
+} from "./files";
+import {
+  createWorktreeHandler, deleteWorktreeHandler, getPrefsHandler, listWorktreesHandler,
+  terminalExecHandler, testPushHandler, updatePrefsHandler,
+} from "./extras";
+import { getEnginesMetaHandler } from "./models_quota";
+import {
+  createAssistantItemHandler, deleteAssistantItemHandler, getAssistantHandler,
+  internalAssistantAction, openAssistantThreadHandler, startAssistantLoop, stopAssistantLoop,
+  triggerAssistantHandler, updateAssistantConfigHandler, updateAssistantItemHandler,
+} from "./assistant";
+import {
+  createScheduleHandler, deleteScheduleHandler, internalCreatePatrol, internalListPatrols,
+  internalStopPatrol, listSchedulesHandler, runScheduleNowHandler, startSchedulerLoop,
+  stopSchedulerLoop, updateScheduleHandler,
+} from "./scheduler";
+import { abortAll, abortThread, executableExists, getActive, listRuns, startRun, stopRun, streamRun } from "./runners";
+import {
+  getPushStatusHandler, subscribePushHandler, testWebPushHandler, unsubscribePushHandler,
+} from "./webpush";
+import { deleteThread, listThreads, ownedThread, saveThread, summarize } from "./store";
+import { engines, HttpError, isEngine, Thread } from "./types";
+
+const app = express();
+const api = express.Router();
+app.disable("x-powered-by");
+if (corsOrigin) app.use(cors({ origin: corsOrigin, credentials: true }));
+api.use(express.json({ limit: "25mb" }));
+api.use((_req, res, next) => {
+  res.set("Cache-Control", "private, no-store");
+  next();
+});
+
+api.get("/health", (_req, res) => {
+  res.json({
+    ok: true, hostname: hostname(), uptimeSec: Math.floor(process.uptime()),
+    engines: Object.fromEntries(engines.map(engine => [engine, executableExists(engine)])),
+    shortcuts: loadTerminalShortcuts(),
+  });
+});
+
+api.post("/auth/login", login);
+api.post("/auth/logout", logout);
+
+// Loopback-only internal endpoint for rs-patrol CLI invoked by AGY / Codex / Claude inside a conversation
+api.post("/internal/patrol", (req, res) => {
+  const ip = req.socket.remoteAddress || "";
+  const isLoopback = ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+  const { action, owner, threadId, name, intervalMinutes, prompt, engine, model, id } = req.body ?? {};
+  if (!isLoopback || typeof owner !== "string" || !verifyInternalToken(owner, req.get("X-RS-Internal-Token") || "")) {
+    throw new HttpError(403, "Forbidden");
+  }
+  if (action === "list") {
+    res.json({ schedules: internalListPatrols(owner, typeof threadId === "string" ? threadId : undefined) });
+    return;
+  }
+  if (action === "stop") {
+    const ok = internalStopPatrol(owner, String(id || threadId || ""));
+    res.json({ ok });
+    return;
+  }
+  if (action === "add") {
+    if (typeof threadId !== "string" || !threadId) throw new HttpError(400, "Missing threadId");
+    if (typeof prompt !== "string" || !prompt.trim()) throw new HttpError(400, "Missing prompt");
+    const safeEngine = isEngine(engine) ? engine : undefined;
+    const schedule = internalCreatePatrol(
+      owner,
+      threadId,
+      typeof name === "string" ? name.trim() : "",
+      Number(intervalMinutes) || 30,
+      prompt.trim(),
+      safeEngine,
+      typeof model === "string" ? model.trim() || undefined : undefined
+    );
+    res.json({ schedule });
+    return;
+  }
+  throw new HttpError(400, "Unknown action");
+});
+
+// Loopback-only internal endpoint for rs-assistant CLI invoked by AGY / Codex / Claude
+api.post("/internal/assistant", (req, res) => {
+  const ip = req.socket.remoteAddress || "";
+  const isLoopback = ip === "127.0.0.1" || ip === "::1" || ip === "::ffff:127.0.0.1";
+  const { owner } = req.body ?? {};
+  if (!isLoopback || typeof owner !== "string" || !verifyInternalToken(owner, req.get("X-RS-Internal-Token") || "")) {
+    throw new HttpError(403, "Forbidden");
+  }
+  res.json(internalAssistantAction(owner, (req.body ?? {}) as Record<string, unknown>));
+});
+
+api.use(authenticate);
+api.get("/auth/me", (req, res) => res.json({ user: req.user }));
+
+api.get("/projects", projects);
+api.post("/projects", createProject);
+
+api.get("/threads", (req, res) => {
+  const project = req.query.projectPath === undefined ? undefined :
+    workspacePath(req.user, req.query.projectPath, "projectPath");
+  res.json({
+    threads: listThreads(req.user.username, project).map(thread => summarize(thread, getActive(thread.id)?.runId)),
+  });
+});
+
+function titleFrom(title: unknown) {
+  if (typeof title !== "string" || !title.trim()) throw new HttpError(400, "Invalid title");
+  return title.trim();
+}
+
+api.post("/threads", (req, res) => {
+  const projectPath = projectDirectory(req.user, req.body?.projectPath);
+  const { title = "New Conversation", engine = "claude" } = req.body ?? {};
+  if (!isEngine(engine)) throw new HttpError(400, "Invalid engine");
+  const now = new Date().toISOString();
+  const thread: Thread = {
+    id: randomUUID(), owner: req.user.username, title: titleFrom(title), projectPath, engine,
+    engineSessions: {}, messages: [], createdAt: now, updatedAt: now,
+  };
+  saveThread(thread);
+  res.json({ thread });
+});
+
+api.get("/threads/:id", (req, res) => {
+  const thread = ownedThread(req.user.username, req.params.id);
+  res.json({ thread, activeRun: getActive(thread.id) });
+});
+
+function optionalToken(val: unknown, label: string): string | undefined {
+  if (val === undefined || val === null || val === "") return undefined;
+  if (typeof val !== "string" || val.length > 80 || val.startsWith("-") || !/^[a-zA-Z0-9._:-]+$/.test(val)) {
+    throw new HttpError(400, `Invalid ${label}`);
+  }
+  return val;
+}
+
+api.get("/engines/meta", getEnginesMetaHandler);
+
+api.patch("/threads/:id", (req, res) => {
+  const thread = ownedThread(req.user.username, req.params.id);
+  const { title, engine, pinned, model, effort } = req.body ?? {};
+  if (title !== undefined) thread.title = titleFrom(title);
+  if (engine !== undefined) {
+    if (!isEngine(engine)) throw new HttpError(400, "Invalid engine");
+    thread.engine = engine;
+  }
+  if (model !== undefined) thread.model = optionalToken(model, "model");
+  if (effort !== undefined) thread.effort = optionalToken(effort, "effort");
+  if (pinned !== undefined) {
+    if (typeof pinned !== "boolean") throw new HttpError(400, "Invalid pinned value");
+    thread.pinned = pinned;
+  }
+  thread.updatedAt = new Date().toISOString();
+  saveThread(thread);
+  res.json({ thread });
+});
+
+api.delete("/threads/:id", (req, res) => {
+  const thread = ownedThread(req.user.username, req.params.id);
+  deleteThread(thread.id);
+  abortThread(thread.id, true);
+  res.json({ ok: true });
+});
+
+api.post("/threads/:id/messages", (req, res) => {
+  const thread = ownedThread(req.user.username, req.params.id);
+  const project = projectDirectory(req.user, thread.projectPath);
+  const { content, engine, attachments, mode = "auto", model, effort } = req.body ?? {};
+  if (!isEngine(engine)) throw new HttpError(400, "Invalid engine");
+  if (mode !== "plan" && mode !== "auto") throw new HttpError(400, "Invalid mode");
+  if (typeof content !== "string" || content.includes("\0")) throw new HttpError(400, "Invalid content");
+  const files = attachmentsFor(req.user, project, attachments);
+  if (!content.trim() && !files?.length) throw new HttpError(400, "A message or attachment is required");
+  const safeModel = optionalToken(model, "model");
+  const safeEffort = optionalToken(effort, "effort");
+  res.json(startRun(req.user, thread, engine, content, mode, files, safeModel, safeEffort));
+});
+
+api.get("/runs/active", (req, res) => res.json({ runs: listRuns(req.user.username) }));
+api.get("/runs/:runId/stream", (req, res) => streamRun(req.user.username, req.params.runId, res));
+api.post("/runs/:runId/stop", (req, res) => {
+  stopRun(req.user.username, req.params.runId);
+  res.json({ ok: true });
+});
+
+api.post("/uploads", upload);
+api.get("/files/tree", tree);
+api.get("/files/content", content);
+api.get("/files/raw", raw);
+api.get("/git/status", gitStatus);
+api.get("/git/diff", gitDiff);
+api.get("/git/worktrees", listWorktreesHandler);
+api.post("/git/worktrees", createWorktreeHandler);
+api.delete("/git/worktrees", deleteWorktreeHandler);
+api.post("/terminal/exec", terminalExecHandler);
+api.get("/prefs", getPrefsHandler);
+api.put("/prefs", updatePrefsHandler);
+api.post("/prefs/test-push", testPushHandler);
+api.get("/push/status", getPushStatusHandler);
+api.post("/push/subscribe", subscribePushHandler);
+api.post("/push/unsubscribe", unsubscribePushHandler);
+api.post("/push/test", testWebPushHandler);
+api.get("/schedules", listSchedulesHandler);
+api.post("/schedules", createScheduleHandler);
+api.patch("/schedules/:id", updateScheduleHandler);
+api.delete("/schedules/:id", deleteScheduleHandler);
+api.post("/schedules/:id/run", runScheduleNowHandler);
+api.get("/assistant", getAssistantHandler);
+api.post("/assistant/open-thread", openAssistantThreadHandler);
+api.put("/assistant/config", updateAssistantConfigHandler);
+api.post("/assistant/items", createAssistantItemHandler);
+api.patch("/assistant/items/:id", updateAssistantItemHandler);
+api.delete("/assistant/items/:id", deleteAssistantItemHandler);
+api.post("/assistant/trigger", triggerAssistantHandler);
+api.use((_req, res) => res.status(404).json({ error: "Endpoint not found" }));
+app.use("/api", api);
+
+if (existsSync(frontendDir)) {
+  app.get("/sw.js", (_req, res, next) => {
+    const sw = path.join(frontendDir, "sw.js");
+    if (existsSync(sw)) {
+      res.set("Cache-Control", "no-cache, no-store, must-revalidate");
+      res.type("application/javascript").sendFile(sw);
+    } else {
+      next();
+    }
+  });
+  app.use(express.static(frontendDir));
+  app.get("/{*path}", (_req, res, next) => {
+    const index = path.join(frontendDir, "index.html");
+    if (existsSync(index)) res.sendFile(index);
+    else next();
+  });
+}
+
+const errors: ErrorRequestHandler = (error, _req, res, next) => {
+  if (res.headersSent) {
+    next(error);
+    return;
+  }
+  if (error instanceof HttpError) {
+    res.status(error.status).json({ error: error.message });
+  } else if (error?.type === "entity.too.large") {
+    res.status(413).json({ error: "Request body too large" });
+  } else if (error?.type === "entity.parse.failed") {
+    res.status(400).json({ error: "Invalid JSON body" });
+  } else if (error?.code === "ENOENT" || error?.code === "ENOTDIR") {
+    res.status(404).json({ error: "File or directory not found" });
+  } else if (error?.code === "EEXIST") {
+    res.status(409).json({ error: "Path already exists" });
+  } else {
+    console.error("Unhandled request error", error);
+    res.status(500).json({ error: "Internal server error" });
+  }
+};
+app.use(errors);
+
+const server = app.listen(port, "0.0.0.0", () => {
+  console.log(`Research Studio listening on port ${port}`);
+  startSchedulerLoop();
+  startAssistantLoop();
+});
+for (const signal of ["SIGINT", "SIGTERM"] as const) {
+  process.once(signal, () => {
+    stopSchedulerLoop();
+    stopAssistantLoop();
+    abortAll();
+    server.close();
+  });
+}

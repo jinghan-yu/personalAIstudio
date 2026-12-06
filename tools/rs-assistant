@@ -1,0 +1,141 @@
+#!/usr/bin/env node
+"use strict";
+
+const baseUrl = process.env.RS_INTERNAL_URL || "http://127.0.0.1:8787";
+const token = process.env.RS_INTERNAL_TOKEN || "";
+const owner = process.env.RS_OWNER || "";
+
+function parseArgs(argv) {
+  const pos = [];
+  const flags = {};
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a.startsWith("--")) {
+      const key = a.slice(2);
+      const next = argv[i + 1];
+      if (!next || next.startsWith("--")) {
+        flags[key] = true;
+      } else {
+        if (flags[key] !== undefined) {
+          flags[key] = Array.isArray(flags[key]) ? [...flags[key], next] : [flags[key], next];
+        } else {
+          flags[key] = next;
+        }
+        i++;
+      }
+    } else {
+      pos.push(a);
+    }
+  }
+  return { pos, flags };
+}
+
+async function callApi(payload) {
+  if (!token) {
+    console.error("RS_INTERNAL_TOKEN is missing; rs-assistant must run inside a Research Studio agent session.");
+    process.exit(1);
+  }
+  const res = await fetch(`${baseUrl}/api/internal/assistant`, {
+    method: "POST",
+    headers: {
+      "Content-Type": "application/json",
+      "X-RS-Internal-Token": token,
+    },
+    body: JSON.stringify({ owner, ...payload }),
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    console.error("Error:", data.error || res.status);
+    process.exit(1);
+  }
+  return data;
+}
+
+(async () => {
+  const { pos, flags } = parseArgs(process.argv.slice(2));
+  const cmd = pos[0] || "list";
+
+  if (cmd === "list" || cmd === "status") {
+    const data = await callApi({ action: "list" });
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  if (cmd === "add") {
+    const reminders = [];
+    const rawRem = flags.remind;
+    if (rawRem) {
+      const arr = Array.isArray(rawRem) ? rawRem : [rawRem];
+      for (const r of arr) reminders.push({ at: String(r), label: flags["remind-label"] ? String(flags["remind-label"]) : undefined });
+    }
+    const payload = {
+      action: "add",
+      title: flags.title || pos.slice(1).join(" "),
+      notes: flags.notes,
+      category: flags.category,
+      priority: flags.priority,
+      dueDate: flags.due || flags["due-date"],
+      dueTime: flags["due-time"],
+      recurrence: flags.recurrence,
+      remindBeforeDays: flags["remind-before-days"] !== undefined ? Number(flags["remind-before-days"]) : undefined,
+      reminders,
+    };
+    const data = await callApi(payload);
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  if (cmd === "done") {
+    const id = pos[1] || flags.id;
+    const data = await callApi({ action: "done", id });
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  if (cmd === "update") {
+    const id = pos[1] || flags.id;
+    const payload = {
+      action: "update",
+      id,
+      ...(flags.title !== undefined ? { title: flags.title } : {}),
+      ...(flags.notes !== undefined ? { notes: flags.notes } : {}),
+      ...(flags.category !== undefined ? { category: flags.category } : {}),
+      ...(flags.priority !== undefined ? { priority: flags.priority } : {}),
+      ...(flags.status !== undefined ? { status: flags.status } : {}),
+      ...(flags.due !== undefined ? { dueDate: flags.due } : {}),
+      ...(flags["due-date"] !== undefined ? { dueDate: flags["due-date"] } : {}),
+      ...(flags["due-time"] !== undefined ? { dueTime: flags["due-time"] } : {}),
+      ...(flags.recurrence !== undefined ? { recurrence: flags.recurrence } : {}),
+      ...(flags["add-remind"] !== undefined ? { addReminder: flags["add-remind"], addReminderLabel: flags["remind-label"] } : {}),
+    };
+    const data = await callApi(payload);
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  if (cmd === "delete" || cmd === "rm") {
+    const id = pos[1] || flags.id;
+    const data = await callApi({ action: "delete", id });
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  if (cmd === "config") {
+    const payload = {
+      action: "config",
+      ...(flags.morning !== undefined ? { morningTime: String(flags.morning) } : {}),
+      ...(flags.evening !== undefined ? { eveningTime: String(flags.evening) } : {}),
+      ...(flags.timezone !== undefined ? { timezone: String(flags.timezone) } : {}),
+      ...(flags.enabled !== undefined ? { enabled: String(flags.enabled) !== "false" } : {}),
+      ...(flags["evening-enabled"] !== undefined ? { eveningCheckEnabled: String(flags["evening-enabled"]) !== "false" } : {}),
+      ...(flags.engine !== undefined ? { engine: String(flags.engine) } : {}),
+      ...(flags.model !== undefined ? { model: String(flags.model) } : {}),
+    };
+    const data = await callApi(payload);
+    console.log(JSON.stringify(data, null, 2));
+    return;
+  }
+
+  console.error("Usage: rs-assistant <list|add|done|update|delete|config> [options]");
+  process.exit(1);
+})();
