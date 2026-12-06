@@ -135,7 +135,7 @@ export function TopBar({
         </div>
 
         {/* Right: Uniform iOS-style Action Icons */}
-        <div className="flex items-center justify-end gap-1 sm:gap-1.5 shrink-0 sm:flex-1">
+        <div className="flex items-center justify-end gap-0.5 sm:gap-1.5 shrink-0 sm:flex-1">
           <button
             type="button"
             onClick={onOpenAssistantPanel}
@@ -193,15 +193,14 @@ export function TopBar({
             type="button"
             onClick={onOpenQuota}
             title="查看 AGY / Codex / Claude 剩余额度"
-            className="hidden sm:inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-medium hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+            className="relative w-9 h-9 sm:w-auto sm:h-auto sm:px-2 sm:py-1.5 rounded-xl sm:rounded-lg inline-flex items-center justify-center gap-1 text-[11.5px] font-medium hover:bg-white/10 active:scale-95 transition-all cursor-pointer shrink-0 sm:bg-[var(--bg-surface-2)] sm:border"
             style={{
-              backgroundColor: "var(--bg-surface-2)",
-              border: "1px solid var(--border-subtle)",
+              borderColor: "var(--border-subtle)",
               color: quotaBadgeColor,
             }}
           >
-            <Gauge className="w-3.5 h-3.5" />
-            <span className="font-mono">
+            <Gauge className="w-[20px] h-[20px] sm:w-3.5 sm:h-3.5" />
+            <span className="hidden sm:inline font-mono">
               {typeof primaryPct === "number"
                 ? `${primaryPct}%`
                 : curQuota?.status === "unauthenticated"
