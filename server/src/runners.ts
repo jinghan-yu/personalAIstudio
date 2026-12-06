@@ -1,11 +1,11 @@
 import { ChildProcess, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { accessSync, constants, existsSync, readFileSync, statSync } from "node:fs";
+import { accessSync, constants, existsSync, readFileSync, renameSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { Response } from "express";
-import { allowFriendClaude, cliEnv, executableDirs, internalTokenFor, keychainPassword, port } from "./config";
+import { allowFriendClaude, cliEnv, dataDir, executableDirs, internalTokenFor, keychainPassword, port } from "./config";
 import { notifyRunFinished } from "./extras";
 import { buildAssistantContextBlock, getAssistantThreadId } from "./assistant";
 import { adoptAgySchedule } from "./scheduler";
@@ -303,6 +303,7 @@ function argsFor(
         "-p", printPrompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages",
         ...(mode === "plan" ? ["--permission-mode", "plan"] : ["--dangerously-skip-permissions"]),
         ...(model && model !== "default" ? ["--model", model] : []),
+        ...(effort ? ["--effort", effort] : []),
         ...(session ? ["--resume", session] : []),
       ];
   }
@@ -582,7 +583,20 @@ class Parser {
   }
 
   private claude(event: JsonObject) {
-    if (event.type === "system" && event.subtype === "init") this.session(event.session_id);
+    if (event.type === "system" && event.subtype === "init") {
+      this.session(event.session_id);
+      if (
+        typeof event.model === "string" &&
+        event.model &&
+        (!this.run.assistant.model ||
+          ["default", "opus", "sonnet", "haiku", "fable"].includes(this.run.assistant.model))
+      ) {
+        this.run.assistant.model = event.model;
+      }
+    }
+    if (event.type === "rate_limit_event" && event.rate_limit_info && typeof event.rate_limit_info === "object") {
+      persistClaudeRateLimit(event.rate_limit_info, event.written_at);
+    }
     if (event.type === "stream_event") {
       const stream = event.event;
       if (stream?.type === "message_start") {
@@ -632,6 +646,49 @@ class Parser {
 
 // Validate individual values as they enter the shared message types.
 type JsonObject = Record<string, any>;
+function persistClaudeRateLimit(info: JsonObject, writtenAt?: unknown) {
+  try {
+    const windows: Record<string, { utilization: number; resetsAt?: number; status?: string }> = {};
+    if (info.unifiedWindows && typeof info.unifiedWindows === "object") {
+      for (const [k, raw] of Object.entries(info.unifiedWindows)) {
+        const w = raw as JsonObject;
+        if (w && typeof w.utilization === "number" && Number.isFinite(w.utilization)) {
+          windows[k] = {
+            utilization: w.utilization,
+            resetsAt: typeof w.resetsAt === "number" ? w.resetsAt : undefined,
+            status: typeof w.status === "string" ? w.status : undefined,
+          };
+        }
+      }
+    } else if (typeof info.utilization === "number" && Number.isFinite(info.utilization)) {
+      const key = typeof info.rateLimitType === "string" && info.rateLimitType ? info.rateLimitType : "five_hour";
+      windows[key] = {
+        utilization: info.utilization,
+        resetsAt: typeof info.resetsAt === "number" ? info.resetsAt : undefined,
+        status: typeof info.status === "string" ? info.status : undefined,
+      };
+    }
+    if (Object.keys(windows).length === 0) return;
+    const target = path.join(dataDir, "claude_quota.json");
+    const tmp = `${target}.tmp`;
+    writeFileSync(
+      tmp,
+      JSON.stringify(
+        {
+          updatedAt: typeof writtenAt === "string" && writtenAt ? writtenAt : new Date().toISOString(),
+          status: typeof info.status === "string" ? info.status : "allowed",
+          windows,
+        },
+        null,
+        2
+      ),
+      { mode: 0o600 }
+    );
+    renameSync(tmp, target);
+  } catch {
+    // ignore quota persistence error
+  }
+}
 function asText(value: unknown): string | undefined {
   if (typeof value === "string") return value;
   if (value !== undefined && value !== null) return JSON.stringify(value);

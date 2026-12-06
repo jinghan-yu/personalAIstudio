@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { Request, Response } from "express";
-import { allowFriendClaude, cliEnv, keychainPassword } from "./config";
+import { allowFriendClaude, cliEnv, dataDir, keychainPassword } from "./config";
 import { executableExists } from "./runners";
 import { EngineId } from "./types";
 
@@ -266,45 +266,194 @@ function loadCodexMeta(): EngineMeta {
   };
 }
 
-function loadClaudeMeta(): EngineMeta {
-  const available = executableExists("claude");
-  const models: EngineModelOption[] = [
-    { id: "default", label: "Claude Default" },
-    { id: "opus", label: "Claude Opus" },
-    { id: "sonnet", label: "Claude Sonnet" },
-    { id: "haiku", label: "Claude Haiku" },
-  ];
+const CLAUDE_EFFORTS_FULL = ["low", "medium", "high", "xhigh", "max"];
+const CLAUDE_EFFORTS_FAST = ["low", "medium", "high"];
 
-  // Check if Claude has local auth state (credentials file or oauth in ~/.claude.json)
+function latestClaudeVersion(keys: string[], family: "opus" | "sonnet" | "haiku" | "fable"): string | undefined {
+  const re = new RegExp(`^claude-${family}-(\\d+)(?:-(\\d+))?(?:-\\d{8})?$`);
+  let best: { nums: number[]; label: string } | undefined;
+  for (const key of keys) {
+    const m = re.exec(key);
+    if (!m) continue;
+    const major = Number(m[1]);
+    const minor = m[2] !== undefined ? Number(m[2]) : 0;
+    const nums = [major, minor];
+    if (
+      !best ||
+      nums[0] > best.nums[0] ||
+      (nums[0] === best.nums[0] && nums[1] > best.nums[1])
+    ) {
+      best = { nums, label: m[2] !== undefined ? `${major}.${minor}` : `${major}` };
+    }
+  }
+  return best?.label;
+}
+
+function formatClaudeOptionLabel(rawId: string, fallbackLabel?: string): string {
+  const ctxMatch = /\[([^\]]+)\]$/.exec(rawId);
+  const ctxSuffix = ctxMatch ? ` (${ctxMatch[1].toUpperCase()})` : "";
+  const base = rawId.replace(/\[[^\]]+\]$/, "");
+  const m = /^claude-([a-z]+)-(\d+)(?:-(\d+))?/.exec(base);
+  if (m) {
+    const family = m[1].charAt(0).toUpperCase() + m[1].slice(1);
+    const ver = m[3] !== undefined ? `${m[2]}.${m[3]}` : m[2];
+    return `Claude ${family} ${ver}${ctxSuffix}`;
+  }
+  return fallbackLabel ? `Claude ${fallbackLabel}${ctxSuffix}` : rawId;
+}
+
+function claudeWindowSublabel(key: string): string {
+  if (key === "five_hour") return "5h Window";
+  if (key === "seven_day") return "Weekly (7d)";
+  if (key === "seven_day_opus") return "Opus (7d)";
+  if (key === "seven_day_sonnet") return "Sonnet (7d)";
+  return key.replace(/_/g, " ");
+}
+
+async function loadClaudeMeta(): Promise<EngineMeta> {
+  const available = executableExists("claude");
   const claudeJson = path.join(homedir(), ".claude.json");
   const claudeCreds = path.join(homedir(), ".claude", ".credentials.json");
-  let loggedIn = existsSync(claudeCreds);
-  if (!loggedIn && existsSync(claudeJson)) {
+
+  let parsedJson: any = null;
+  if (existsSync(claudeJson)) {
     try {
-      const parsed = JSON.parse(readFileSync(claudeJson, "utf8")) as any;
-      if (parsed?.oauthAccount && typeof parsed.oauthAccount === "object" && Object.keys(parsed.oauthAccount).length > 0) {
-        loggedIn = true;
+      parsedJson = JSON.parse(readFileSync(claudeJson, "utf8"));
+    } catch {
+      parsedJson = null;
+    }
+  }
+
+  // Build dynamic model list with real version labels & supported --effort tiers
+  const costKeys =
+    parsedJson?.additionalModelCostsCache && typeof parsedJson.additionalModelCostsCache === "object"
+      ? Object.keys(parsedJson.additionalModelCostsCache)
+      : [];
+  const opusVer = latestClaudeVersion(costKeys, "opus");
+  const fableVer = latestClaudeVersion(costKeys, "fable");
+  const sonnetVer = latestClaudeVersion(costKeys, "sonnet");
+  const haikuVer = latestClaudeVersion(costKeys, "haiku");
+
+  const models: EngineModelOption[] = [
+    { id: "opus", label: opusVer ? `Claude Opus ${opusVer}` : "Claude Opus", efforts: CLAUDE_EFFORTS_FULL },
+  ];
+
+  // Include extra flagship options advertised in ~/.claude.json (e.g. claude-fable-5-2[1m])
+  const seenIds = new Set<string>(["opus"]);
+  if (Array.isArray(parsedJson?.additionalModelOptionsCache)) {
+    for (const opt of parsedJson.additionalModelOptionsCache) {
+      const val = typeof opt?.value === "string" ? opt.value.trim() : "";
+      if (!val || seenIds.has(val)) continue;
+      seenIds.add(val);
+      models.push({
+        id: val,
+        label: formatClaudeOptionLabel(val, typeof opt?.label === "string" ? opt.label : undefined),
+        efforts: CLAUDE_EFFORTS_FULL,
+      });
+    }
+  }
+  if (fableVer && !seenIds.has("fable")) {
+    seenIds.add("fable");
+    models.push({ id: "fable", label: `Claude Fable ${fableVer}`, efforts: CLAUDE_EFFORTS_FULL });
+  }
+  models.push(
+    { id: "sonnet", label: sonnetVer ? `Claude Sonnet ${sonnetVer}` : "Claude Sonnet", efforts: CLAUDE_EFFORTS_FULL },
+    { id: "haiku", label: haikuVer ? `Claude Haiku ${haikuVer}` : "Claude Haiku", efforts: CLAUDE_EFFORTS_FAST }
+  );
+
+  if (!available) {
+    return {
+      available: false,
+      defaultModel: "opus",
+      models,
+      quota: { status: "unavailable", note: "claude CLI 未安装", buckets: [] },
+    };
+  }
+
+  // Query local CLI auth status (zero network calls to Anthropic)
+  let loggedIn = existsSync(claudeCreds);
+  let plan: string | undefined;
+  if (
+    !loggedIn &&
+    parsedJson?.oauthAccount &&
+    typeof parsedJson.oauthAccount === "object" &&
+    Object.keys(parsedJson.oauthAccount).length > 0
+  ) {
+    loggedIn = true;
+  }
+
+  const authRes = await execText("claude", ["auth", "status"], 8000);
+  if (authRes.code === 0 && authRes.stdout.trim().startsWith("{")) {
+    try {
+      const st = JSON.parse(authRes.stdout.trim()) as any;
+      if (typeof st.loggedIn === "boolean") loggedIn = st.loggedIn;
+      if (typeof st.planTier === "string" && st.planTier) plan = st.planTier;
+      else if (typeof st.subscriptionType === "string" && st.subscriptionType) plan = st.subscriptionType;
+    } catch {
+      // keep file-based fallback
+    }
+  }
+
+  if (!loggedIn) {
+    return {
+      available,
+      defaultModel: "opus",
+      models,
+      quota: {
+        status: "unauthenticated",
+        note: "尚未登录（请在宿主机终端运行 claude auth login 登录）",
+        buckets: [],
+      },
+    };
+  }
+
+  // Read passive rate_limit_event snapshot captured from official Claude CLI stream-json runs
+  const buckets: QuotaBucket[] = [];
+  let updatedAt: string | undefined;
+  const quotaFile = path.join(dataDir, "claude_quota.json");
+  if (existsSync(quotaFile)) {
+    try {
+      const snap = JSON.parse(readFileSync(quotaFile, "utf8")) as any;
+      if (typeof snap?.updatedAt === "string") updatedAt = snap.updatedAt;
+      const windows = snap?.windows && typeof snap.windows === "object" ? snap.windows : {};
+      const orderedKeys = [
+        ...["five_hour", "seven_day"].filter((k) => k in windows),
+        ...Object.keys(windows).filter((k) => k !== "five_hour" && k !== "seven_day"),
+      ];
+      const nowMs = Date.now();
+      for (const k of orderedKeys) {
+        const w = windows[k];
+        if (!w || typeof w.utilization !== "number" || !Number.isFinite(w.utilization)) continue;
+        const resetMs = typeof w.resetsAt === "number" && w.resetsAt > 0 ? w.resetsAt * 1000 : undefined;
+        const expired = resetMs !== undefined && resetMs <= nowMs;
+        const usedPct = w.utilization <= 1 ? w.utilization * 100 : w.utilization;
+        const rem = expired ? 100 : Math.max(0, Math.min(100, Math.round((100 - usedPct) * 10) / 10));
+        buckets.push({
+          label: "Claude",
+          sublabel: claudeWindowSublabel(k),
+          remainingPercent: rem,
+          resetAt: !expired && resetMs ? new Date(resetMs).toISOString() : undefined,
+        });
       }
     } catch {
-      // ignore
+      // ignore corrupted snapshot
     }
   }
 
   return {
     available,
-    defaultModel: "default",
+    defaultModel: "opus",
     models,
-    quota: loggedIn
-      ? {
-          status: "ok",
-          note: "已登录 Claude（Pro/Max 订阅额度按 5 小时滚动窗口计费）",
-          buckets: [],
-        }
-      : {
-          status: "unauthenticated",
-          note: "尚未登录（请在宿主机终端运行 claude 登录）",
-          buckets: [],
-        },
+    quota: {
+      status: "ok",
+      plan,
+      updatedAt,
+      note:
+        buckets.length > 0
+          ? undefined
+          : "已登录 Claude（完成一次对话后将自动同步 5 小时与 7 天真实剩余额度）",
+      buckets,
+    },
   };
 }
 
@@ -316,7 +465,7 @@ function metaForUser(req: Request, data: EnginesMetaResponse): EnginesMetaRespon
       ...data.engines,
       claude: {
         available: false,
-        defaultModel: "default",
+        defaultModel: "opus",
         models: [],
         quota: {
           status: "unavailable",
@@ -331,14 +480,25 @@ function metaForUser(req: Request, data: EnginesMetaResponse): EnginesMetaRespon
 export async function getEnginesMetaHandler(req: Request, res: Response) {
   const force = req.query.refresh === "1" || req.query.refresh === "true";
   const now = Date.now();
-  if (!force && cachedMeta && now - cachedMeta.ts < CACHE_TTL_MS) {
+  let claudeSnapshotNewer = false;
+  if (cachedMeta) {
+    const quotaFile = path.join(dataDir, "claude_quota.json");
+    if (existsSync(quotaFile)) {
+      try {
+        if (statSync(quotaFile).mtimeMs > cachedMeta.ts) claudeSnapshotNewer = true;
+      } catch {
+        // ignore
+      }
+    }
+  }
+  if (!force && !claudeSnapshotNewer && cachedMeta && now - cachedMeta.ts < CACHE_TTL_MS) {
     res.json(metaForUser(req, cachedMeta.data));
     return;
   }
 
-  const agy = await loadAgyMeta();
+  await ensureKeychainUnlocked();
+  const [agy, claude] = await Promise.all([loadAgyMeta(), loadClaudeMeta()]);
   const codex = loadCodexMeta();
-  const claude = loadClaudeMeta();
 
   const data: EnginesMetaResponse = {
     fetchedAt: new Date().toISOString(),

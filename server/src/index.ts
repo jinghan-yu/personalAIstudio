@@ -138,7 +138,7 @@ api.get("/threads/:id", (req, res) => {
 
 function optionalToken(val: unknown, label: string): string | undefined {
   if (val === undefined || val === null || val === "") return undefined;
-  if (typeof val !== "string" || val.length > 80 || val.startsWith("-") || !/^[a-zA-Z0-9._:-]+$/.test(val)) {
+  if (typeof val !== "string" || val.length > 80 || val.startsWith("-") || !/^[a-zA-Z0-9._:\[\]-]+$/.test(val)) {
     throw new HttpError(400, `Invalid ${label}`);
   }
   return val;
