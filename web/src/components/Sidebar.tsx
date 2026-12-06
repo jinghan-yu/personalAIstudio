@@ -48,7 +48,7 @@ interface SidebarProps {
   onCloseMobile?: () => void;
 }
 
-export function Sidebar({
+export const Sidebar = React.memo(function Sidebar({
   user,
   health,
   projects,
@@ -782,4 +782,4 @@ export function Sidebar({
       </div>
     </aside>
   );
-}
+});

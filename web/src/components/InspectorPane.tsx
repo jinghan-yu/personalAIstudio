@@ -141,7 +141,7 @@ function formatEta(remainingBytes: number, speedBps: number): string {
   return `剩余 ~${min}m${rem > 0 ? `${rem}s` : ""}`;
 }
 
-export function InspectorPane({
+export const InspectorPane = React.memo(function InspectorPane({
   userRole,
   projectPath,
   gitStatus,
@@ -1197,4 +1197,4 @@ export function InspectorPane({
       )}
     </aside>
   );
-}
+});

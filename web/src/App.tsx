@@ -25,6 +25,7 @@ import type {
   StreamEvent,
   Thread,
   ThreadSummary,
+  ToolEvent,
   UserInfo,
 } from "./types";
 
@@ -88,11 +89,56 @@ export function App() {
     typeof window !== "undefined" ? window.innerWidth >= 1280 : false
   );
   const [inspectorTab, setInspectorTab] = useState<InspectorTab>("assistant");
+  const [isMobileViewport, setIsMobileViewport] = useState(() =>
+    typeof window !== "undefined" ? window.innerWidth < 1024 : false
+  );
+  const [mobileSidebarMounted, setMobileSidebarMounted] = useState(false);
+  const [mobileInspectorMounted, setMobileInspectorMounted] = useState(false);
   const [fileNavTarget, setFileNavTarget] = useState<{
     path: string;
     isDir: boolean;
     seq: number;
   } | null>(null);
+  const activeThreadRef = useRef<Thread | null>(null);
+  const currentRunIdRef = useRef<string | null>(null);
+  activeThreadRef.current = activeThread;
+  currentRunIdRef.current = currentRunId;
+
+  useEffect(() => {
+    if (typeof window === "undefined") return;
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const update = () => setIsMobileViewport(mq.matches);
+    update();
+    mq.addEventListener?.("change", update);
+    return () => mq.removeEventListener?.("change", update);
+  }, []);
+
+  // Lazy-mount mobile drawers on open and unmount after slide-out transition (340ms) to save iOS RAM/GPU
+  useEffect(() => {
+    if (!isMobileViewport) {
+      setMobileSidebarMounted(false);
+      return;
+    }
+    if (mobileSidebarOpen) {
+      setMobileSidebarMounted(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setMobileSidebarMounted(false), 340);
+    return () => window.clearTimeout(timer);
+  }, [isMobileViewport, mobileSidebarOpen]);
+
+  useEffect(() => {
+    if (!isMobileViewport) {
+      setMobileInspectorMounted(false);
+      return;
+    }
+    if (inspectorOpen) {
+      setMobileInspectorMounted(true);
+      return;
+    }
+    const timer = window.setTimeout(() => setMobileInspectorMounted(false), 340);
+    return () => window.clearTimeout(timer);
+  }, [isMobileViewport, inspectorOpen]);
   const [assistantPendingCount, setAssistantPendingCount] = useState(0);
   const [assistantRefreshTick, setAssistantRefreshTick] = useState(0);
   const [notifyOpen, setNotifyOpen] = useState(false);
@@ -270,50 +316,6 @@ export function App() {
     };
   }, [user, refreshThreads, refreshActiveRuns, refreshSchedules, refreshAssistant, refreshEnginesMeta]);
 
-  // Poll active runs + auto-attach scheduled wakeups into the currently open conversation!
-  useEffect(() => {
-    if (!user) return;
-    const id = window.setInterval(async () => {
-      const runs = await refreshActiveRuns();
-      const latestThreads = await refreshThreads();
-      refreshSchedules();
-
-      if (!activeThread || currentRunId) return;
-      const runForOpen = runs.find((r) => r.threadId === activeThread.id);
-      if (runForOpen) {
-        try {
-          const full = await api.getThread(activeThread.id);
-          setActiveThread(full.thread);
-          const lastAsst = [...full.thread.messages].reverse().find((m) => m.role === "assistant");
-          if (lastAsst) {
-            attachStream(runForOpen.runId, lastAsst.id, full.thread.projectPath);
-          }
-        } catch {
-          // ignore
-        }
-        return;
-      }
-
-      // If a scheduled turn already finished while we had this thread open, pull the new reply automatically
-      const summary = latestThreads.find((t) => t.id === activeThread.id);
-      if (summary && summary.messageCount > activeThread.messages.length) {
-        try {
-          const full = await api.getThread(activeThread.id);
-          setActiveThread(full.thread);
-        } catch {
-          // ignore
-        }
-      }
-    }, 5000);
-    return () => window.clearInterval(id);
-  }, [user, activeThread, currentRunId, refreshActiveRuns, refreshThreads, refreshSchedules]);
-
-  // When selectedProjectPath changes, refresh git status
-  useEffect(() => {
-    if (!user || !selectedProjectPath) return;
-    refreshGit(selectedProjectPath);
-  }, [user, selectedProjectPath, refreshGit]);
-
   // Cleanup SSE on unmount
   useEffect(() => {
     return () => {
@@ -326,20 +328,36 @@ export function App() {
       streamCloseRef.current?.();
       setCurrentRunId(runId);
 
-      const close = openRunStream(
-        runId,
-        (ev: StreamEvent) => {
-          setActiveThread((prev) => {
-            if (!prev) return prev;
-            const msgs = [...prev.messages];
-            let idx = msgs.findIndex((m) => m.id === assistantMessageId);
-            if (idx === -1 && msgs.length > 0 && msgs[msgs.length - 1].role === "assistant") {
-              idx = msgs.length - 1;
-            }
-            if (idx === -1) return prev;
+      // Batch & throttle high-frequency SSE chunks (90ms) so reconnect burst replays (100+ events)
+      // collapse into a single React/Markdown render instead of freezing iOS WebKit's main thread.
+      const pendingEvents: StreamEvent[] = [];
+      let flushTimer: number | null = null;
+      let disposed = false;
 
-            const cur: Message = { ...msgs[idx] };
+      const flush = () => {
+        flushTimer = null;
+        if (disposed || pendingEvents.length === 0) return;
+        const batch = pendingEvents.splice(0, pendingEvents.length);
+        let terminalEv: StreamEvent | null = null;
+        for (const ev of batch) {
+          if (ev.type === "done" || ev.type === "error") {
+            terminalEv = ev;
+          }
+        }
 
+        setActiveThread((prev) => {
+          if (!prev) return prev;
+          const msgs = [...prev.messages];
+          let idx = msgs.findIndex((m) => m.id === assistantMessageId);
+          if (idx === -1 && msgs.length > 0 && msgs[msgs.length - 1].role === "assistant") {
+            idx = msgs.length - 1;
+          }
+          if (idx === -1) return prev;
+
+          let cur: Message = { ...msgs[idx] };
+          let tools: ToolEvent[] | undefined = cur.tools ? [...cur.tools] : undefined;
+
+          for (const ev of batch) {
             if (ev.type === "status") {
               cur.status = ev.status;
               cur.engine = ev.engine;
@@ -350,57 +368,180 @@ export function App() {
               cur.thinking = (cur.thinking || "") + ev.delta;
               if (cur.status === "queued") cur.status = "running";
             } else if (ev.type === "tool_event") {
-              const tools = [...(cur.tools || [])];
+              if (!tools) tools = [];
               const existingIdx = tools.findIndex((t) => t.id === ev.tool.id);
               if (existingIdx >= 0) tools[existingIdx] = ev.tool;
               else tools.push(ev.tool);
-              cur.tools = tools;
             } else if (ev.type === "usage") {
               cur.usage = { ...(cur.usage || {}), ...ev.usage };
             } else if (ev.type === "done") {
-              msgs[idx] = ev.message;
-              return { ...prev, messages: msgs };
+              cur = ev.message;
+              tools = ev.message.tools;
             } else if (ev.type === "error") {
               cur.status = "error";
               cur.error = ev.error;
             }
+          }
 
-            msgs[idx] = cur;
-            return { ...prev, messages: msgs };
-          });
+          if (tools !== undefined && cur.tools !== tools) {
+            cur.tools = tools;
+          }
+          msgs[idx] = cur;
+          return { ...prev, messages: msgs };
+        });
 
+        if (terminalEv && (terminalEv.type === "done" || terminalEv.type === "error")) {
+          setCurrentRunId(null);
+          refreshThreads();
+          refreshGit(projPath);
+          refreshActiveRuns();
+          refreshSchedules();
+          refreshAssistant();
+          refreshEnginesMeta(true);
+          if (
+            typeof Notification !== "undefined" &&
+            Notification.permission === "granted" &&
+            document.hidden
+          ) {
+            const title = `Research Studio · ${projPath.split("/").pop() || "research"}`;
+            const body =
+              terminalEv.type === "error"
+                ? `执行出错：${terminalEv.error}`
+                : (terminalEv.message.content || "任务已完成").slice(0, 120);
+            new Notification(title, { body });
+          }
+        }
+      };
+
+      const closeEs = openRunStream(
+        runId,
+        (ev: StreamEvent) => {
+          if (disposed) return;
+          pendingEvents.push(ev);
           if (ev.type === "done" || ev.type === "error") {
-            setCurrentRunId(null);
-            refreshThreads();
-            refreshGit(projPath);
-            refreshActiveRuns();
-            refreshSchedules();
-            refreshAssistant();
-            refreshEnginesMeta(true);
-            if (
-              typeof Notification !== "undefined" &&
-              Notification.permission === "granted" &&
-              document.hidden
-            ) {
-              const title = `Research Studio · ${projPath.split("/").pop() || "research"}`;
-              const body =
-                ev.type === "error"
-                  ? `执行出错：${ev.error}`
-                  : (ev.message.content || "任务已完成").slice(0, 120);
-              new Notification(title, { body });
+            if (flushTimer !== null) {
+              window.clearTimeout(flushTimer);
+              flushTimer = null;
             }
+            flush();
+          } else if (flushTimer === null) {
+            flushTimer = window.setTimeout(flush, 90);
           }
         },
         () => {
+          if (disposed) return;
+          if (flushTimer !== null) {
+            window.clearTimeout(flushTimer);
+            flushTimer = null;
+          }
+          flush();
           setCurrentRunId(null);
           refreshActiveRuns();
         }
       );
 
-      streamCloseRef.current = close;
+      streamCloseRef.current = () => {
+        disposed = true;
+        if (flushTimer !== null) {
+          window.clearTimeout(flushTimer);
+          flushTimer = null;
+        }
+        pendingEvents.length = 0;
+        closeEs();
+      };
     },
-    [refreshThreads, refreshGit, refreshActiveRuns]
+    [refreshThreads, refreshGit, refreshActiveRuns, refreshSchedules, refreshAssistant, refreshEnginesMeta]
   );
+
+  // Poll active runs + auto-attach scheduled wakeups without recreating timer per token;
+  // pause while tab/PWA is backgrounded and perform one clean sync on foreground resume.
+  useEffect(() => {
+    if (!user) return;
+    let inFlight = false;
+    let tickCount = 0;
+    let resumeTimer: number | null = null;
+
+    const pollOnce = async (forceSchedules = false) => {
+      if (document.hidden || inFlight) return;
+      inFlight = true;
+      tickCount += 1;
+      try {
+        const [runs, latestThreads] = await Promise.all([
+          refreshActiveRuns(),
+          refreshThreads(),
+        ]);
+        if (forceSchedules || tickCount % 3 === 0) {
+          refreshSchedules();
+        }
+
+        const openThread = activeThreadRef.current;
+        if (!openThread || currentRunIdRef.current) return;
+
+        const runForOpen = runs.find((r) => r.threadId === openThread.id);
+        if (runForOpen) {
+          try {
+            const full = await api.getThread(openThread.id);
+            setActiveThread(full.thread);
+            const lastAsst = [...full.thread.messages].reverse().find((m) => m.role === "assistant");
+            if (lastAsst) {
+              attachStream(runForOpen.runId, lastAsst.id, full.thread.projectPath);
+            }
+          } catch {
+            // ignore
+          }
+          return;
+        }
+
+        // If a scheduled turn finished while this thread was open (or suspended in background), pull new reply
+        const hasPendingLocal = openThread.messages.some(
+          (m) => m.status === "running" || m.status === "queued"
+        );
+        const summary = latestThreads.find((t) => t.id === openThread.id);
+        if (
+          hasPendingLocal ||
+          (summary &&
+            (summary.messageCount > openThread.messages.length ||
+              summary.updatedAt !== openThread.updatedAt))
+        ) {
+          try {
+            const full = await api.getThread(openThread.id);
+            setActiveThread(full.thread);
+          } catch {
+            // ignore
+          }
+        }
+      } finally {
+        inFlight = false;
+      }
+    };
+
+    const id = window.setInterval(() => {
+      void pollOnce(false);
+    }, 5000);
+
+    const onVisibility = () => {
+      if (!document.hidden) {
+        if (resumeTimer !== null) window.clearTimeout(resumeTimer);
+        resumeTimer = window.setTimeout(() => {
+          resumeTimer = null;
+          void pollOnce(true);
+        }, 250);
+      }
+    };
+    document.addEventListener("visibilitychange", onVisibility);
+
+    return () => {
+      window.clearInterval(id);
+      if (resumeTimer !== null) window.clearTimeout(resumeTimer);
+      document.removeEventListener("visibilitychange", onVisibility);
+    };
+  }, [user, attachStream, refreshActiveRuns, refreshThreads, refreshSchedules]);
+
+  // When selectedProjectPath changes, refresh git status
+  useEffect(() => {
+    if (!user || !selectedProjectPath) return;
+    refreshGit(selectedProjectPath);
+  }, [user, selectedProjectPath, refreshGit]);
 
   const handleSelectThread = useCallback(
     async (threadId: string) => {
@@ -805,32 +946,34 @@ export function App() {
       style={{ backgroundColor: "var(--bg-canvas)", color: "var(--text-primary)" }}
     >
       {/* Desktop Left Sidebar */}
-      {desktopSidebarOpen && (
+      {!isMobileViewport && desktopSidebarOpen && (
         <div className="hidden lg:block w-[248px] xl:w-[272px] shrink-0 h-full overflow-hidden">
           {sidebarNode}
         </div>
       )}
 
-      {/* Mobile Left Sidebar Drawer — silky iOS slide-in */}
-      <div
-        onTouchStart={onDrawerTouchStart}
-        onTouchEnd={onLeftDrawerTouchEnd}
-        className={`lg:hidden fixed inset-0 z-40 flex overflow-hidden transition-opacity duration-300 rs-drawer-ease ${
-          mobileSidebarOpen ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
-        }`}
-      >
+      {/* Mobile Left Sidebar Drawer — mounted only when open/animating to save iOS RAM & GPU */}
+      {isMobileViewport && (mobileSidebarOpen || mobileSidebarMounted) && (
         <div
-          className={`w-[86vw] max-w-[360px] h-full shadow-2xl transform transition-transform duration-300 rs-drawer-ease will-change-transform ${
-            mobileSidebarOpen ? "translate-x-0" : "-translate-x-full"
+          onTouchStart={onDrawerTouchStart}
+          onTouchEnd={onLeftDrawerTouchEnd}
+          className={`lg:hidden fixed inset-0 z-40 flex overflow-hidden transition-opacity duration-300 rs-drawer-ease ${
+            mobileSidebarOpen ? "opacity-100 pointer-events-auto" : "opacity-0 pointer-events-none"
           }`}
         >
-          {sidebarNode}
+          <div
+            className={`w-[86vw] max-w-[360px] h-full shadow-2xl transform transition-transform duration-300 rs-drawer-ease ${
+              mobileSidebarOpen ? "translate-x-0" : "-translate-x-full"
+            }`}
+          >
+            {sidebarNode}
+          </div>
+          <div
+            className="flex-1 bg-black/50"
+            onClick={() => setMobileSidebarOpen(false)}
+          />
         </div>
-        <div
-          className="flex-1 bg-black/50 backdrop-blur-xs"
-          onClick={() => setMobileSidebarOpen(false)}
-        />
-      </div>
+      )}
 
       {/* Center Column: TopBar + ChatCanvas */}
       <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
@@ -899,7 +1042,7 @@ export function App() {
       </main>
 
       {/* Desktop Right Auxiliary Inspector */}
-      {inspectorOpen && (
+      {!isMobileViewport && inspectorOpen && (
         <div className="hidden lg:block w-[356px] xl:w-[392px] max-w-[42vw] shrink-0 h-full overflow-hidden">
           <InspectorPane
             userRole={user.role}
@@ -928,51 +1071,53 @@ export function App() {
         </div>
       )}
 
-      {/* Mobile Right Inspector — Full-Screen Native Push Sheet with silky slide transition */}
-      <div
-        onTouchStart={onDrawerTouchStart}
-        onTouchEnd={onRightDrawerTouchEnd}
-        className={`lg:hidden fixed inset-0 z-40 overflow-hidden ${
-          inspectorOpen ? "pointer-events-auto" : "pointer-events-none"
-        }`}
-      >
+      {/* Mobile Right Inspector — Full-Screen Native Push Sheet, mounted on demand to save iOS RAM/GPU */}
+      {isMobileViewport && (inspectorOpen || mobileInspectorMounted) && (
         <div
-          className={`w-full h-full shadow-2xl transform transition-transform duration-300 rs-drawer-ease will-change-transform ${
-            inspectorOpen ? "translate-x-0" : "translate-x-full"
+          onTouchStart={onDrawerTouchStart}
+          onTouchEnd={onRightDrawerTouchEnd}
+          className={`lg:hidden fixed inset-0 z-40 overflow-hidden ${
+            inspectorOpen ? "pointer-events-auto" : "pointer-events-none"
           }`}
         >
-          <InspectorPane
-            userRole={user.role}
-            projectPath={selectedProjectPath}
-            gitStatus={gitStatus}
-            activeRuns={activeRuns}
-            enginesMeta={enginesMeta}
-            shortcuts={health?.shortcuts}
-            activeTab={inspectorTab}
-            assistantPendingCount={assistantPendingCount}
-            assistantRefreshTrigger={assistantRefreshTick}
-            fileNavTarget={fileNavTarget}
-            onTabChange={setInspectorTab}
-            onOpenAssistantChat={handleOpenAssistantChat}
-            onOpenNotify={() => setNotifyOpen(true)}
-            onRefreshGit={() => refreshGit(selectedProjectPath)}
-            onSelectProject={(p) => {
-              setInspectorOpen(false);
-              handleSelectProject(p);
-            }}
-            onRefreshProjects={refreshProjects}
-            onJumpToThread={(id) => {
-              setInspectorOpen(false);
-              handleSelectThread(id);
-            }}
-            onStopRun={handleStopSpecificRun}
-            onPreviewImage={handlePreviewImage}
-            onPreviewPdf={handlePreviewPdf}
-            onDownloadFile={handleDownloadFile}
-            onClose={() => setInspectorOpen(false)}
-          />
+          <div
+            className={`w-full h-full shadow-2xl transform transition-transform duration-300 rs-drawer-ease ${
+              inspectorOpen ? "translate-x-0" : "translate-x-full"
+            }`}
+          >
+            <InspectorPane
+              userRole={user.role}
+              projectPath={selectedProjectPath}
+              gitStatus={gitStatus}
+              activeRuns={activeRuns}
+              enginesMeta={enginesMeta}
+              shortcuts={health?.shortcuts}
+              activeTab={inspectorTab}
+              assistantPendingCount={assistantPendingCount}
+              assistantRefreshTrigger={assistantRefreshTick}
+              fileNavTarget={fileNavTarget}
+              onTabChange={setInspectorTab}
+              onOpenAssistantChat={handleOpenAssistantChat}
+              onOpenNotify={() => setNotifyOpen(true)}
+              onRefreshGit={() => refreshGit(selectedProjectPath)}
+              onSelectProject={(p) => {
+                setInspectorOpen(false);
+                handleSelectProject(p);
+              }}
+              onRefreshProjects={refreshProjects}
+              onJumpToThread={(id) => {
+                setInspectorOpen(false);
+                handleSelectThread(id);
+              }}
+              onStopRun={handleStopSpecificRun}
+              onPreviewImage={handlePreviewImage}
+              onPreviewPdf={handlePreviewPdf}
+              onDownloadFile={handleDownloadFile}
+              onClose={() => setInspectorOpen(false)}
+            />
+          </div>
         </div>
-      </div>
+      )}
 
       {lightboxImage && (
         <ImageLightbox

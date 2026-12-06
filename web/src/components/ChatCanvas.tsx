@@ -1,4 +1,4 @@
-import React, { useEffect, useMemo, useRef, useState } from "react";
+import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import {
   AlertCircle,
   Brain,
@@ -74,7 +74,13 @@ interface ChatCanvasProps {
   onDownloadFile?: (downloadUrl: string, name: string) => void;
 }
 
-function ThinkingCard({ thinking, isRunning }: { thinking: string; isRunning: boolean }) {
+const ThinkingCard = React.memo(function ThinkingCard({
+  thinking,
+  isRunning,
+}: {
+  thinking: string;
+  isRunning: boolean;
+}) {
   const [open, setOpen] = useState(false);
   return (
     <div
@@ -113,9 +119,15 @@ function ThinkingCard({ thinking, isRunning }: { thinking: string; isRunning: bo
       )}
     </div>
   );
-}
+});
 
-function ToolStepsGroup({ tools, isRunning }: { tools: ToolEvent[]; isRunning: boolean }) {
+const ToolStepsGroup = React.memo(function ToolStepsGroup({
+  tools,
+  isRunning,
+}: {
+  tools: ToolEvent[];
+  isRunning: boolean;
+}) {
   const [expanded, setExpanded] = useState(false);
   const runningTool = isRunning
     ? [...tools].reverse().find((t) => t.status === "running")
@@ -185,9 +197,15 @@ function ToolStepsGroup({ tools, isRunning }: { tools: ToolEvent[]; isRunning: b
       )}
     </div>
   );
-}
+});
 
-function ToolEventCard({ tool, isParentRunning }: { tool: ToolEvent; isParentRunning: boolean }) {
+const ToolEventCard = React.memo(function ToolEventCard({
+  tool,
+  isParentRunning,
+}: {
+  tool: ToolEvent;
+  isParentRunning: boolean;
+}) {
   const [open, setOpen] = useState(false);
   const hasDetails = Boolean(tool.input || tool.output);
 
@@ -256,7 +274,239 @@ function ToolEventCard({ tool, isParentRunning }: { tool: ToolEvent; isParentRun
       )}
     </div>
   );
+});
+
+interface MessageRowProps {
+  msg: Message;
+  selectedEngine: EngineId;
+  selectedProjectPath: string;
+  isLatestUserTurn: boolean;
+  canStop: boolean;
+  isCopied: boolean;
+  onEditMessage: (content: string, stopFirst?: boolean) => void;
+  onCopyMessage: (id: string, content: string) => void;
+  onStop: () => void;
+  onOpenWorkspaceFile?: (absPath: string, isDir: boolean) => void;
+  onPreviewImage?: (url: string, name: string, downloadUrl: string) => void;
+  onPreviewPdf?: (url: string, name: string, downloadUrl: string) => void;
+  onDownloadFile?: (downloadUrl: string, name: string) => void;
 }
+
+const MessageRow = React.memo(function MessageRow({
+  msg,
+  selectedEngine,
+  selectedProjectPath,
+  isLatestUserTurn,
+  canStop,
+  isCopied,
+  onEditMessage,
+  onCopyMessage,
+  onStop,
+  onOpenWorkspaceFile,
+  onPreviewImage,
+  onPreviewPdf,
+  onDownloadFile,
+}: MessageRowProps) {
+  if (msg.role === "user") {
+    return (
+      <div className="group flex flex-col items-end gap-1.5 min-w-0">
+        {msg.attachments && msg.attachments.length > 0 && (
+          <div className="flex flex-wrap justify-end gap-2 max-w-[85%]">
+            {msg.attachments.map((att) =>
+              att.mimeType.startsWith("image/") ? (
+                <button
+                  key={att.path}
+                  type="button"
+                  onClick={() => {
+                    const raw = withAuthUrl(att.url);
+                    const dl = withAuthUrl(
+                      att.url.includes("?") ? `${att.url}&download=1` : `${att.url}?download=1`
+                    );
+                    onPreviewImage?.(raw, att.name, dl);
+                  }}
+                  className="block overflow-hidden rounded-xl border max-w-[200px] cursor-zoom-in p-0 bg-transparent"
+                  style={{ borderColor: "var(--border-subtle)" }}
+                >
+                  <img
+                    src={withAuthUrl(att.url)}
+                    alt={att.name}
+                    className="max-h-[140px] object-cover"
+                  />
+                </button>
+              ) : att.mimeType === "application/pdf" || /\.pdf$/i.test(att.name) ? (
+                <button
+                  key={att.path}
+                  type="button"
+                  onClick={() => {
+                    const raw = withAuthUrl(att.url);
+                    const dl = withAuthUrl(
+                      att.url.includes("?") ? `${att.url}&download=1` : `${att.url}?download=1`
+                    );
+                    onPreviewPdf?.(raw, att.name, dl);
+                  }}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] hover:bg-white/10 transition-colors cursor-pointer"
+                  style={{
+                    backgroundColor: "var(--bg-surface-2)",
+                    border: "1px solid var(--border-subtle)",
+                    color: "var(--text-primary)",
+                  }}
+                >
+                  <FileText className="w-3.5 h-3.5 text-red-400" />
+                  <span className="truncate max-w-[180px]">{att.name}</span>
+                </button>
+              ) : (
+                <span
+                  key={att.path}
+                  className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px]"
+                  style={{
+                    backgroundColor: "var(--bg-surface-2)",
+                    border: "1px solid var(--border-subtle)",
+                  }}
+                >
+                  <FileText className="w-3.5 h-3.5 text-blue-400" />
+                  <span className="truncate max-w-[180px]">{att.name}</span>
+                </span>
+              )
+            )}
+          </div>
+        )}
+        <div
+          className="max-w-[86%] sm:max-w-[78%] min-w-0 rounded-2xl rounded-br-md px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
+          style={{
+            backgroundColor: "var(--bg-surface-2)",
+            border: "1px solid var(--border-subtle)",
+            color: "var(--text-primary)",
+          }}
+        >
+          {msg.content}
+        </div>
+        {msg.content && (
+          <div className="flex items-center gap-1 opacity-75 sm:opacity-50 group-hover:opacity-100 transition-opacity">
+            <button
+              type="button"
+              onClick={() => onEditMessage(msg.content, isLatestUserTurn)}
+              title={
+                isLatestUserTurn
+                  ? "停止当前执行并将消息放回输入框修改"
+                  : "将此消息放回输入框修改并重发"
+              }
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] hover:bg-white/10 transition-colors cursor-pointer"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <Pencil className="w-3 h-3" />
+              <span>{isLatestUserTurn ? "停止并修改" : "修改重发"}</span>
+            </button>
+            <button
+              type="button"
+              onClick={() => onCopyMessage(msg.id, msg.content)}
+              title="复制消息内容"
+              className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] hover:bg-white/10 transition-colors cursor-pointer"
+              style={{ color: "var(--text-muted)" }}
+            >
+              {isCopied ? (
+                <>
+                  <Check className="w-3 h-3 text-emerald-400" />
+                  <span className="text-emerald-400">已复制</span>
+                </>
+              ) : (
+                <>
+                  <Copy className="w-3 h-3" />
+                  <span>复制</span>
+                </>
+              )}
+            </button>
+          </div>
+        )}
+      </div>
+    );
+  }
+
+  const msgEngine = (msg.engine || selectedEngine) as EngineId;
+  const running = msg.status === "running" || msg.status === "queued";
+
+  return (
+    <div className="flex flex-col gap-2 min-w-0">
+      <div className="flex items-center flex-wrap gap-2">
+        <EnginePill engine={msgEngine} />
+        {msg.model && (
+          <span
+            className="rounded-md px-1.5 py-0.5 text-[10.5px] font-mono"
+            style={{
+              backgroundColor: "var(--bg-surface-2)",
+              color: "var(--text-muted)",
+            }}
+          >
+            {msg.model}
+            {msg.effort ? ` · ${msg.effort}` : ""}
+          </span>
+        )}
+        {msg.status === "queued" && (
+          <span className="inline-flex items-center gap-1 text-[11.5px] text-amber-400">
+            <Clock className="w-3 h-3 animate-pulse" />
+            <span>Claude 单并发排队等待中...</span>
+          </span>
+        )}
+        {msg.status === "running" && (
+          <span className="inline-flex items-center gap-1 text-[11.5px] text-blue-400">
+            <Loader2 className="w-3 h-3 animate-spin" />
+            <span className="sm:hidden">执行中</span>
+            <span className="hidden sm:inline">后台执行中</span>
+          </span>
+        )}
+        {canStop && (
+          <button
+            type="button"
+            onClick={onStop}
+            title="停止当前执行"
+            className="hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium bg-red-500/15 hover:bg-red-500/25 text-red-400 border border-red-500/30 transition-colors cursor-pointer"
+          >
+            <Square className="w-2.5 h-2.5 fill-current" />
+            <span>停止</span>
+          </button>
+        )}
+        {msg.status === "aborted" && (
+          <span className="text-[11.5px] text-amber-400">已手动停止</span>
+        )}
+        {msg.usage && (
+          <span className="text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>
+            {msg.usage.durationMs ? `${(msg.usage.durationMs / 1000).toFixed(1)}s` : ""}
+            {msg.usage.outputTokens ? ` · ${msg.usage.outputTokens} tok` : ""}
+          </span>
+        )}
+      </div>
+
+      {msg.thinking && <ThinkingCard thinking={msg.thinking} isRunning={running} />}
+
+      {msg.tools && msg.tools.length > 0 && (
+        <ToolStepsGroup tools={msg.tools} isRunning={running} />
+      )}
+
+      {msg.content ? (
+        <MarkdownView
+          content={msg.content}
+          projectPath={selectedProjectPath}
+          onOpenWorkspaceFile={onOpenWorkspaceFile}
+          onPreviewImage={onPreviewImage}
+          onPreviewPdf={onPreviewPdf}
+          onDownloadFile={onDownloadFile}
+        />
+      ) : running ? (
+        <div className="flex items-center gap-1.5 py-2" style={{ color: "var(--text-muted)" }}>
+          <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-bounce" />
+          <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-bounce [animation-delay:120ms]" />
+          <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-bounce [animation-delay:240ms]" />
+        </div>
+      ) : null}
+
+      {msg.error && (
+        <div className="rounded-xl px-3.5 py-2.5 text-[12.5px] bg-red-500/10 border border-red-500/25 text-red-400 flex items-start gap-2">
+          <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
+          <span className="whitespace-pre-wrap break-all">{msg.error}</span>
+        </div>
+      )}
+    </div>
+  );
+});
 
 export function ChatCanvas({
   threadId,
@@ -309,6 +559,28 @@ export function ChatCanvas({
   const recognitionRef = useRef<any>(null);
   const lastThreadIdRef = useRef<string | null>(null);
   const lastMessageCountRef = useRef<number>(0);
+  const userScrolledUpRef = useRef<boolean>(false);
+  const isStreamingRef = useRef<boolean>(isStreaming);
+  const onStopRef = useRef(onStop);
+  const openWorkspaceFileRef = useRef(onOpenWorkspaceFile);
+  isStreamingRef.current = isStreaming;
+  onStopRef.current = onStop;
+  openWorkspaceFileRef.current = onOpenWorkspaceFile;
+
+  const handleCanvasScroll = useCallback(() => {
+    const el = scrollRef.current;
+    if (!el) return;
+    const distFromBottom = el.scrollHeight - el.scrollTop - el.clientHeight;
+    userScrolledUpRef.current = distFromBottom > 120;
+  }, []);
+
+  const handleStopStable = useCallback(() => {
+    onStopRef.current();
+  }, []);
+
+  const handleOpenWorkspaceFileStable = useCallback((absPath: string, isDir: boolean) => {
+    openWorkspaceFileRef.current?.(absPath, isDir);
+  }, []);
 
   const selectedProjObj = useMemo(
     () => projects.find((p) => p.path === selectedProjectPath),
@@ -429,6 +701,7 @@ export function ChatCanvas({
     if (threadSwitched) {
       lastThreadIdRef.current = currentId;
       lastMessageCountRef.current = messages.length;
+      userScrolledUpRef.current = false;
       if (messages.length > 0) {
         const snap = () => {
           if (scrollRef.current) {
@@ -449,8 +722,8 @@ export function ChatCanvas({
     }
 
     lastMessageCountRef.current = messages.length;
-    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 180;
-    if (nearBottom || isStreaming || countIncreased) {
+    const nearBottom = el.scrollHeight - el.scrollTop - el.clientHeight < 160;
+    if (!userScrolledUpRef.current && (nearBottom || isStreaming || countIncreased)) {
       el.scrollTop = el.scrollHeight;
     }
   }, [threadId, messages, isStreaming]);
@@ -465,6 +738,7 @@ export function ChatCanvas({
   const submit = () => {
     const trimmed = input.trim();
     if ((!trimmed && pendingAttachments.length === 0) || isStreaming) return;
+    userScrolledUpRef.current = false;
     onSend(trimmed || "请查看我上传的附件并帮我分析。");
     setInput("");
     if (textareaRef.current) textareaRef.current.style.height = "auto";
@@ -508,9 +782,9 @@ export function ChatCanvas({
     }
   };
 
-  const handleEditMessage = (content: string, stopFirst = false) => {
-    if (stopFirst && isStreaming) {
-      onStop();
+  const handleEditMessage = useCallback((content: string, stopFirst = false) => {
+    if (stopFirst && isStreamingRef.current) {
+      onStopRef.current();
     }
     setInput(content);
     window.setTimeout(() => {
@@ -519,9 +793,9 @@ export function ChatCanvas({
       ta.focus();
       ta.setSelectionRange(content.length, content.length);
     }, 20);
-  };
+  }, []);
 
-  const handleCopyMessage = async (id: string, content: string) => {
+  const handleCopyMessage = useCallback(async (id: string, content: string) => {
     try {
       await navigator.clipboard.writeText(content);
       setCopiedMsgId(id);
@@ -531,7 +805,7 @@ export function ChatCanvas({
     } catch {
       // ignore
     }
-  };
+  }, []);
 
   const meta = ENGINE_META[selectedEngine];
   const isAssistantEmpty =
@@ -556,6 +830,7 @@ export function ChatCanvas({
       {/* Scrollable Message Canvas */}
       <div
         ref={scrollRef}
+        onScroll={handleCanvasScroll}
         className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden overscroll-x-none overscroll-y-contain touch-pan-y px-3 sm:px-6 py-5"
       >
         <div className="max-w-[820px] w-full min-w-0 mx-auto space-y-6 overflow-x-clip">
@@ -777,206 +1052,31 @@ export function ChatCanvas({
             )
           ) : (
             messages.map((msg, msgIdx) => {
-              if (msg.role === "user") {
-                const isLatestUserTurn =
-                  msgIdx >= messages.length - 2 && isStreaming;
-                return (
-                  <div key={msg.id} className="group flex flex-col items-end gap-1.5 min-w-0">
-                    {msg.attachments && msg.attachments.length > 0 && (
-                      <div className="flex flex-wrap justify-end gap-2 max-w-[85%]">
-                        {msg.attachments.map((att) =>
-                          att.mimeType.startsWith("image/") ? (
-                            <button
-                              key={att.path}
-                              type="button"
-                              onClick={() => {
-                                const raw = withAuthUrl(att.url);
-                                const dl = withAuthUrl(
-                                  att.url.includes("?") ? `${att.url}&download=1` : `${att.url}?download=1`
-                                );
-                                onPreviewImage?.(raw, att.name, dl);
-                              }}
-                              className="block overflow-hidden rounded-xl border max-w-[200px] cursor-zoom-in p-0 bg-transparent"
-                              style={{ borderColor: "var(--border-subtle)" }}
-                            >
-                              <img
-                                src={withAuthUrl(att.url)}
-                                alt={att.name}
-                                className="max-h-[140px] object-cover"
-                              />
-                            </button>
-                          ) : att.mimeType === "application/pdf" || /\.pdf$/i.test(att.name) ? (
-                            <button
-                              key={att.path}
-                              type="button"
-                              onClick={() => {
-                                const raw = withAuthUrl(att.url);
-                                const dl = withAuthUrl(
-                                  att.url.includes("?") ? `${att.url}&download=1` : `${att.url}?download=1`
-                                );
-                                onPreviewPdf?.(raw, att.name, dl);
-                              }}
-                              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] hover:bg-white/10 transition-colors cursor-pointer"
-                              style={{
-                                backgroundColor: "var(--bg-surface-2)",
-                                border: "1px solid var(--border-subtle)",
-                                color: "var(--text-primary)",
-                              }}
-                            >
-                              <FileText className="w-3.5 h-3.5 text-red-400" />
-                              <span className="truncate max-w-[180px]">{att.name}</span>
-                            </button>
-                          ) : (
-                            <span
-                              key={att.path}
-                              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px]"
-                              style={{
-                                backgroundColor: "var(--bg-surface-2)",
-                                border: "1px solid var(--border-subtle)",
-                              }}
-                            >
-                              <FileText className="w-3.5 h-3.5 text-blue-400" />
-                              <span className="truncate max-w-[180px]">{att.name}</span>
-                            </span>
-                          )
-                        )}
-                      </div>
-                    )}
-                    <div
-                      className="max-w-[86%] sm:max-w-[78%] min-w-0 rounded-2xl rounded-br-md px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
-                      style={{
-                        backgroundColor: "var(--bg-surface-2)",
-                        border: "1px solid var(--border-subtle)",
-                        color: "var(--text-primary)",
-                      }}
-                    >
-                      {msg.content}
-                    </div>
-                    {msg.content && (
-                      <div className="flex items-center gap-1 opacity-75 sm:opacity-50 group-hover:opacity-100 transition-opacity">
-                        <button
-                          type="button"
-                          onClick={() => handleEditMessage(msg.content, isLatestUserTurn)}
-                          title={
-                            isLatestUserTurn
-                              ? "停止当前执行并将消息放回输入框修改"
-                              : "将此消息放回输入框修改并重发"
-                          }
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] hover:bg-white/10 transition-colors cursor-pointer"
-                          style={{ color: "var(--text-muted)" }}
-                        >
-                          <Pencil className="w-3 h-3" />
-                          <span>{isLatestUserTurn ? "停止并修改" : "修改重发"}</span>
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => handleCopyMessage(msg.id, msg.content)}
-                          title="复制消息内容"
-                          className="inline-flex items-center gap-1 rounded-lg px-2 py-0.5 text-[11px] hover:bg-white/10 transition-colors cursor-pointer"
-                          style={{ color: "var(--text-muted)" }}
-                        >
-                          {copiedMsgId === msg.id ? (
-                            <>
-                              <Check className="w-3 h-3 text-emerald-400" />
-                              <span className="text-emerald-400">已复制</span>
-                            </>
-                          ) : (
-                            <>
-                              <Copy className="w-3 h-3" />
-                              <span>复制</span>
-                            </>
-                          )}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                );
-              }
-
-              const msgEngine = (msg.engine || selectedEngine) as EngineId;
-              const running = msg.status === "running" || msg.status === "queued";
-
+              const isLatestUserTurn =
+                msg.role === "user" && msgIdx >= messages.length - 2 && isStreaming;
+              const canStop =
+                msg.role === "assistant" &&
+                (msg.status === "running" || msg.status === "queued") &&
+                isStreaming;
               return (
-                <div key={msg.id} className="flex flex-col gap-2 min-w-0">
-                  <div className="flex items-center flex-wrap gap-2">
-                    <EnginePill engine={msgEngine} />
-                    {msg.model && (
-                      <span
-                        className="rounded-md px-1.5 py-0.5 text-[10.5px] font-mono"
-                        style={{
-                          backgroundColor: "var(--bg-surface-2)",
-                          color: "var(--text-muted)",
-                        }}
-                      >
-                        {msg.model}
-                        {msg.effort ? ` · ${msg.effort}` : ""}
-                      </span>
-                    )}
-                    {msg.status === "queued" && (
-                      <span className="inline-flex items-center gap-1 text-[11.5px] text-amber-400">
-                        <Clock className="w-3 h-3 animate-pulse" />
-                        <span>Claude 单并发排队等待中...</span>
-                      </span>
-                    )}
-                    {msg.status === "running" && (
-                      <span className="inline-flex items-center gap-1 text-[11.5px] text-blue-400">
-                        <Loader2 className="w-3 h-3 animate-spin" />
-                        <span className="sm:hidden">执行中</span>
-                        <span className="hidden sm:inline">后台执行中</span>
-                      </span>
-                    )}
-                    {running && isStreaming && (
-                      <button
-                        type="button"
-                        onClick={onStop}
-                        title="停止当前执行"
-                        className="hidden sm:inline-flex items-center gap-1 rounded-md px-2 py-0.5 text-[11px] font-medium bg-red-500/15 hover:bg-red-500/25 text-red-400 border border-red-500/30 transition-colors cursor-pointer"
-                      >
-                        <Square className="w-2.5 h-2.5 fill-current" />
-                        <span>停止</span>
-                      </button>
-                    )}
-                    {msg.status === "aborted" && (
-                      <span className="text-[11.5px] text-amber-400">已手动停止</span>
-                    )}
-                    {msg.usage && (
-                      <span className="text-[11px] font-mono" style={{ color: "var(--text-muted)" }}>
-                        {msg.usage.durationMs ? `${(msg.usage.durationMs / 1000).toFixed(1)}s` : ""}
-                        {msg.usage.outputTokens ? ` · ${msg.usage.outputTokens} tok` : ""}
-                      </span>
-                    )}
-                  </div>
-
-                  {msg.thinking && <ThinkingCard thinking={msg.thinking} isRunning={running} />}
-
-                  {msg.tools && msg.tools.length > 0 && (
-                    <ToolStepsGroup tools={msg.tools} isRunning={running} />
-                  )}
-
-                  {msg.content ? (
-                    <MarkdownView
-                      content={msg.content}
-                      projectPath={selectedProjectPath}
-                      onOpenWorkspaceFile={onOpenWorkspaceFile}
-                      onPreviewImage={onPreviewImage}
-                      onPreviewPdf={onPreviewPdf}
-                      onDownloadFile={onDownloadFile}
-                    />
-                  ) : running ? (
-                    <div className="flex items-center gap-1.5 py-2" style={{ color: "var(--text-muted)" }}>
-                      <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-bounce" />
-                      <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-bounce [animation-delay:120ms]" />
-                      <span className="w-1.5 h-1.5 rounded-full bg-blue-400 animate-bounce [animation-delay:240ms]" />
-                    </div>
-                  ) : null}
-
-                  {msg.error && (
-                    <div className="rounded-xl px-3.5 py-2.5 text-[12.5px] bg-red-500/10 border border-red-500/25 text-red-400 flex items-start gap-2">
-                      <AlertCircle className="w-4 h-4 shrink-0 mt-0.5" />
-                      <span className="whitespace-pre-wrap break-all">{msg.error}</span>
-                    </div>
-                  )}
-                </div>
+                <MessageRow
+                  key={msg.id}
+                  msg={msg}
+                  selectedEngine={selectedEngine}
+                  selectedProjectPath={selectedProjectPath}
+                  isLatestUserTurn={isLatestUserTurn}
+                  canStop={canStop}
+                  isCopied={copiedMsgId === msg.id}
+                  onEditMessage={handleEditMessage}
+                  onCopyMessage={handleCopyMessage}
+                  onStop={handleStopStable}
+                  onOpenWorkspaceFile={
+                    onOpenWorkspaceFile ? handleOpenWorkspaceFileStable : undefined
+                  }
+                  onPreviewImage={onPreviewImage}
+                  onPreviewPdf={onPreviewPdf}
+                  onDownloadFile={onDownloadFile}
+                />
               );
             })
           )}

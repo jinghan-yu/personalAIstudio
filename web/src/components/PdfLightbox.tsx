@@ -25,7 +25,8 @@ interface PdfLightboxProps {
 const MIN_ZOOM = 0.5;
 const MAX_ZOOM = 3.0;
 const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
-const MAX_CANVAS_AREA = 12_000_000; // Keep well below iOS WebKit's 16.7M pixel canvas limit
+const MAX_CANVAS_AREA_DESKTOP = 12_000_000;
+const MAX_CANVAS_AREA_IOS = 6_000_000; // Keep total multi-page GPU VRAM safe on iOS WebKit
 
 function clampZoom(v: number): number {
   return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(v * 100) / 100));
@@ -66,7 +67,7 @@ const PdfPageView = React.memo(function PdfPageView({
     return () => registerNode(pageNumber, null);
   }, [pageNumber, registerNode]);
 
-  // Lazy-render pages near the viewport
+  // Virtualize PDF pages: render near the viewport and recycle off-screen canvas VRAM on leave
   useEffect(() => {
     const el = wrapRef.current;
     if (!el) return;
@@ -74,13 +75,24 @@ const PdfPageView = React.memo(function PdfPageView({
       (entries) => {
         const entry = entries[0];
         if (!entry) return;
-        if (entry.isIntersecting) setInRange(true);
+        setInRange(entry.isIntersecting);
       },
-      { root: scrollRoot, rootMargin: "700px 0px" }
+      { root: scrollRoot, rootMargin: "900px 0px" }
     );
     io.observe(el);
     return () => io.disconnect();
   }, [scrollRoot]);
+
+  // Explicitly release canvas GPU backing store on unmount (iOS WebKit caches detached canvases)
+  useEffect(() => {
+    return () => {
+      const canvas = canvasRef.current;
+      if (canvas) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+    };
+  }, []);
 
   // Track which page is currently centered in the viewport
   useEffect(() => {
@@ -98,9 +110,17 @@ const PdfPageView = React.memo(function PdfPageView({
     return () => io.disconnect();
   }, [pageNumber, scrollRoot, onVisible]);
 
-  // Render vector PDF page to Retina canvas
+  // Render vector PDF page to Retina canvas (and release bitmap memory when scrolled far away)
   useEffect(() => {
-    if (!inRange) return;
+    if (!inRange) {
+      setRendered(false);
+      const canvas = canvasRef.current;
+      if (canvas && (canvas.width !== 0 || canvas.height !== 0)) {
+        canvas.width = 0;
+        canvas.height = 0;
+      }
+      return;
+    }
     let cancelled = false;
     let renderTask: { cancel: () => void; promise: Promise<void> } | null = null;
 
@@ -118,9 +138,11 @@ const PdfPageView = React.memo(function PdfPageView({
         const canvas = canvasRef.current;
         if (!canvas || cancelled) return;
 
-        const rawDpr = Math.min(window.devicePixelRatio || 1, 2.5);
+        const ios = isIOSDevice();
+        const maxCanvasArea = ios ? MAX_CANVAS_AREA_IOS : MAX_CANVAS_AREA_DESKTOP;
+        const rawDpr = Math.min(window.devicePixelRatio || 1, ios ? 2 : 2.5);
         const areaAt1x = Math.max(1, viewport.width * viewport.height);
-        const safeDpr = Math.min(rawDpr, Math.sqrt(MAX_CANVAS_AREA / areaAt1x));
+        const safeDpr = Math.min(rawDpr, Math.sqrt(maxCanvasArea / areaAt1x));
         const dpr = Math.max(1, safeDpr);
 
         canvas.width = Math.max(1, Math.floor(viewport.width * dpr));
