@@ -97,9 +97,11 @@ export function TopBar({
           </div>
         </div>
 
-        {/* Center: Engine Switcher Segmented Control */}
+        {/* Center: Engine Switcher Segmented Control (hide on narrower split layouts to avoid squeezing TopBar) */}
         <div
-          className="hidden md:flex items-center p-1 rounded-xl gap-0.5 shrink-0"
+          className={`${
+            inspectorOpen ? "hidden 2xl:flex" : "hidden xl:flex"
+          } items-center p-1 rounded-xl gap-0.5 shrink-0`}
           style={{
             backgroundColor: "var(--bg-surface-2)",
             border: "1px solid var(--border-subtle)",

@@ -4,6 +4,7 @@ import {
   ChevronRight,
   Download,
   Loader2,
+  RotateCcw,
   Share,
   X,
   ZoomIn,
@@ -21,8 +22,14 @@ interface PdfLightboxProps {
   onNeedTapShare?: (file: File) => void;
 }
 
-const ZOOM_STEPS = [0.75, 1, 1.25, 1.5, 2, 2.5];
+const MIN_ZOOM = 0.5;
+const MAX_ZOOM = 3.0;
+const ZOOM_STEPS = [0.5, 0.75, 1, 1.25, 1.5, 2, 2.5, 3];
 const MAX_CANVAS_AREA = 12_000_000; // Keep well below iOS WebKit's 16.7M pixel canvas limit
+
+function clampZoom(v: number): number {
+  return Math.min(MAX_ZOOM, Math.max(MIN_ZOOM, Math.round(v * 100) / 100));
+}
 
 interface PdfPageProps {
   doc: PDFDocumentProxy;
@@ -51,7 +58,7 @@ const PdfPageView = React.memo(function PdfPageView({
   const [pageRatio, setPageRatio] = useState<number>(defaultRatio);
   const [rendered, setRendered] = useState(false);
 
-  const cssWidth = Math.max(180, Math.round(baseWidth * zoom));
+  const cssWidth = Math.max(160, Math.round(baseWidth * zoom));
   const cssHeight = Math.round(cssWidth * pageRatio);
 
   useEffect(() => {
@@ -175,7 +182,8 @@ export function PdfLightbox({
   const [numPages, setNumPages] = useState(0);
   const [defaultRatio, setDefaultRatio] = useState(1.414);
   const [currentPage, setCurrentPage] = useState(1);
-  const [zoomIdx, setZoomIdx] = useState(1); // 100%
+  const [zoom, setZoom] = useState(1);
+  const [previewRatio, setPreviewRatio] = useState(1);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<string | null>(null);
   const [saving, setSaving] = useState(false);
@@ -184,20 +192,172 @@ export function PdfLightbox({
   );
   const [scrollRoot, setScrollRoot] = useState<HTMLDivElement | null>(null);
 
+  const zoomRef = useRef(1);
+  const previewRatioRef = useRef(1);
+  const wheelCommitTimerRef = useRef<number | null>(null);
+  const pinchStartDistRef = useRef<number | null>(null);
   const cachedFileRef = useRef<File | null>(null);
   const pageNodesRef = useRef<Map<number, HTMLDivElement>>(new Map());
   const visibleRatiosRef = useRef<Map<number, number>>(new Map());
   const ios = isIOSDevice();
-  const zoom = ZOOM_STEPS[zoomIdx] ?? 1;
 
-  // Escape key closes modal on desktop
+  useEffect(() => {
+    zoomRef.current = zoom;
+  }, [zoom]);
+
+  const commitZoom = useCallback((nextRaw: number) => {
+    const next = clampZoom(nextRaw);
+    zoomRef.current = next;
+    previewRatioRef.current = 1;
+    setPreviewRatio(1);
+    setZoom(next);
+  }, []);
+
+  const stepZoom = useCallback(
+    (dir: 1 | -1) => {
+      const cur = zoomRef.current * previewRatioRef.current;
+      if (dir > 0) {
+        const next = ZOOM_STEPS.find((s) => s > cur + 0.04) ?? MAX_ZOOM;
+        commitZoom(next);
+      } else {
+        const prev = [...ZOOM_STEPS].reverse().find((s) => s < cur - 0.04) ?? MIN_ZOOM;
+        commitZoom(prev);
+      }
+    },
+    [commitZoom]
+  );
+
+  // Keyboard shortcuts (intercept Cmd/Ctrl + +/-/0 so browser never zooms the outer app)
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
-      if (e.key === "Escape") onClose();
+      if (e.key === "Escape") {
+        e.preventDefault();
+        onClose();
+        return;
+      }
+      if (e.key === "+" || e.key === "=") {
+        e.preventDefault();
+        stepZoom(1);
+      } else if (e.key === "-" || e.key === "_") {
+        e.preventDefault();
+        stepZoom(-1);
+      } else if (e.key === "0") {
+        e.preventDefault();
+        commitZoom(1);
+      }
     };
     window.addEventListener("keydown", onKeyDown);
     return () => window.removeEventListener("keydown", onKeyDown);
-  }, [onClose]);
+  }, [onClose, stepZoom, commitZoom]);
+
+  // Intercept trackpad pinch (wheel + ctrlKey/metaKey), Safari gesture*, and iOS 2-finger pinch
+  // so ONLY the PDF zooms (smooth GPU preview -> sharp Retina canvas commit on settle)
+  useEffect(() => {
+    const el = scrollRoot;
+    if (!el) return;
+
+    const scheduleWheelCommit = () => {
+      if (wheelCommitTimerRef.current) window.clearTimeout(wheelCommitTimerRef.current);
+      wheelCommitTimerRef.current = window.setTimeout(() => {
+        wheelCommitTimerRef.current = null;
+        if (Math.abs(previewRatioRef.current - 1) > 0.005) {
+          commitZoom(zoomRef.current * previewRatioRef.current);
+        }
+      }, 150);
+    };
+
+    const onWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) {
+        e.preventDefault();
+        e.stopPropagation();
+        const factor = Math.exp(-e.deltaY * 0.01);
+        const targetZoom = clampZoom(zoomRef.current * previewRatioRef.current * factor);
+        const ratio = targetZoom / zoomRef.current;
+        previewRatioRef.current = ratio;
+        setPreviewRatio(ratio);
+        scheduleWheelCommit();
+      }
+    };
+
+    const onGestureStart = (e: Event) => {
+      e.preventDefault();
+    };
+    const onGestureChange = (e: Event) => {
+      e.preventDefault();
+      const ge = e as Event & { scale?: number };
+      if (typeof ge.scale === "number") {
+        const targetZoom = clampZoom(zoomRef.current * ge.scale);
+        const ratio = targetZoom / zoomRef.current;
+        previewRatioRef.current = ratio;
+        setPreviewRatio(ratio);
+      }
+    };
+    const onGestureEnd = (e: Event) => {
+      e.preventDefault();
+      if (Math.abs(previewRatioRef.current - 1) > 0.005) {
+        commitZoom(zoomRef.current * previewRatioRef.current);
+      }
+    };
+
+    const onTouchStart = (e: TouchEvent) => {
+      if (e.touches.length === 2) {
+        e.preventDefault();
+        const [a, b] = [e.touches[0], e.touches[1]];
+        pinchStartDistRef.current = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY) || 1;
+      }
+    };
+
+    const onTouchMove = (e: TouchEvent) => {
+      if (e.touches.length === 2 && pinchStartDistRef.current) {
+        e.preventDefault();
+        const [a, b] = [e.touches[0], e.touches[1]];
+        const dist = Math.hypot(b.clientX - a.clientX, b.clientY - a.clientY) || 1;
+        const targetZoom = clampZoom(zoomRef.current * (dist / pinchStartDistRef.current));
+        const ratio = targetZoom / zoomRef.current;
+        previewRatioRef.current = ratio;
+        setPreviewRatio(ratio);
+      }
+    };
+
+    const onTouchEnd = (e: TouchEvent) => {
+      if (e.touches.length < 2 && pinchStartDistRef.current !== null) {
+        pinchStartDistRef.current = null;
+        if (Math.abs(previewRatioRef.current - 1) > 0.005) {
+          commitZoom(zoomRef.current * previewRatioRef.current);
+        }
+      }
+    };
+
+    const blockGlobalPinchWheel = (e: WheelEvent) => {
+      if (e.ctrlKey || e.metaKey) e.preventDefault();
+    };
+    const blockGlobalGesture = (e: Event) => e.preventDefault();
+
+    el.addEventListener("wheel", onWheel, { passive: false });
+    el.addEventListener("gesturestart", onGestureStart, { passive: false });
+    el.addEventListener("gesturechange", onGestureChange, { passive: false });
+    el.addEventListener("gestureend", onGestureEnd, { passive: false });
+    el.addEventListener("touchstart", onTouchStart, { passive: false });
+    el.addEventListener("touchmove", onTouchMove, { passive: false });
+    el.addEventListener("touchend", onTouchEnd);
+    window.addEventListener("wheel", blockGlobalPinchWheel, { passive: false });
+    window.addEventListener("gesturestart", blockGlobalGesture, { passive: false });
+    window.addEventListener("gesturechange", blockGlobalGesture, { passive: false });
+
+    return () => {
+      if (wheelCommitTimerRef.current) window.clearTimeout(wheelCommitTimerRef.current);
+      el.removeEventListener("wheel", onWheel);
+      el.removeEventListener("gesturestart", onGestureStart);
+      el.removeEventListener("gesturechange", onGestureChange);
+      el.removeEventListener("gestureend", onGestureEnd);
+      el.removeEventListener("touchstart", onTouchStart);
+      el.removeEventListener("touchmove", onTouchMove);
+      el.removeEventListener("touchend", onTouchEnd);
+      window.removeEventListener("wheel", blockGlobalPinchWheel);
+      window.removeEventListener("gesturestart", blockGlobalGesture);
+      window.removeEventListener("gesturechange", blockGlobalGesture);
+    };
+  }, [scrollRoot, commitZoom]);
 
   // Observe container width for responsive fit-to-width rendering
   useEffect(() => {
@@ -297,14 +457,17 @@ export function PdfLightbox({
     if (bestRatio > 0) setCurrentPage(bestPage);
   }, []);
 
-  const jumpToPage = useCallback((target: number) => {
-    const clamped = Math.max(1, Math.min(numPages, target));
-    const el = pageNodesRef.current.get(clamped);
-    if (el) {
-      el.scrollIntoView({ behavior: "smooth", block: "start" });
-      setCurrentPage(clamped);
-    }
-  }, [numPages]);
+  const jumpToPage = useCallback(
+    (target: number) => {
+      const clamped = Math.max(1, Math.min(numPages, target));
+      const el = pageNodesRef.current.get(clamped);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "start" });
+        setCurrentPage(clamped);
+      }
+    },
+    [numPages]
+  );
 
   const handleSave = async () => {
     setSaving(true);
@@ -320,6 +483,7 @@ export function PdfLightbox({
 
   const horizontalPad = containerWidth < 640 ? 16 : 48;
   const baseWidth = Math.min(Math.max(240, containerWidth - horizontalPad), 900);
+  const displayPct = Math.round(zoom * previewRatio * 100);
 
   return (
     <div
@@ -350,33 +514,43 @@ export function PdfLightbox({
           </div>
 
           <div className="flex items-center gap-1 sm:gap-1.5 shrink-0">
-            <div className="inline-flex items-center rounded-xl bg-white/10 p-0.5">
+            <div className="inline-flex items-center rounded-xl bg-white/12 p-0.5">
               <button
                 type="button"
-                disabled={zoomIdx <= 0}
-                onClick={() => setZoomIdx((i) => Math.max(0, i - 1))}
-                title="缩小"
+                disabled={zoom * previewRatio <= MIN_ZOOM + 0.01}
+                onClick={() => stepZoom(-1)}
+                title="缩小 (-)"
                 className="p-1.5 rounded-lg hover:bg-white/15 text-white disabled:opacity-35 cursor-pointer"
               >
                 <ZoomOut className="w-4 h-4" />
               </button>
               <button
                 type="button"
-                onClick={() => setZoomIdx(1)}
-                title="重置 100%"
-                className="hidden sm:inline-block px-1.5 text-[11.5px] font-mono text-white/85 hover:text-white cursor-pointer"
+                onClick={() => commitZoom(1)}
+                title="重置 100% (0)"
+                className="px-1.5 sm:px-2 text-[11.5px] font-mono text-white/90 hover:text-white cursor-pointer min-w-[44px] text-center"
               >
-                {Math.round(zoom * 100)}%
+                {displayPct}%
               </button>
               <button
                 type="button"
-                disabled={zoomIdx >= ZOOM_STEPS.length - 1}
-                onClick={() => setZoomIdx((i) => Math.min(ZOOM_STEPS.length - 1, i + 1))}
-                title="放大"
+                disabled={zoom * previewRatio >= MAX_ZOOM - 0.01}
+                onClick={() => stepZoom(1)}
+                title="放大 (+)"
                 className="p-1.5 rounded-lg hover:bg-white/15 text-white disabled:opacity-35 cursor-pointer"
               >
                 <ZoomIn className="w-4 h-4" />
               </button>
+              {Math.abs(zoom * previewRatio - 1) > 0.02 && (
+                <button
+                  type="button"
+                  onClick={() => commitZoom(1)}
+                  title="复位"
+                  className="hidden sm:inline-flex p-1.5 rounded-lg hover:bg-white/15 text-white/80 cursor-pointer"
+                >
+                  <RotateCcw className="w-3.5 h-3.5" />
+                </button>
+              )}
             </div>
 
             <button
@@ -402,7 +576,7 @@ export function PdfLightbox({
       <div
         ref={setScrollRoot}
         className={`flex-1 min-h-0 overscroll-contain px-2 sm:px-6 py-4 ${
-          zoom > 1
+          zoom * previewRatio > 1.01
             ? "overflow-auto touch-pan-x touch-pan-y"
             : "overflow-y-auto overflow-x-hidden overscroll-x-none touch-pan-y"
         }`}
@@ -436,8 +610,13 @@ export function PdfLightbox({
           </div>
         ) : doc ? (
           <div
-            className="flex flex-col items-center gap-3 sm:gap-4 pb-16"
-            style={zoom > 1 ? { minWidth: Math.round(baseWidth * zoom) + horizontalPad } : undefined}
+            className="flex flex-col items-center gap-3 sm:gap-4 pb-16 origin-top"
+            style={{
+              ...(zoom > 1 ? { minWidth: Math.round(baseWidth * zoom) + horizontalPad } : {}),
+              ...(Math.abs(previewRatio - 1) > 0.005
+                ? { transform: `scale(${previewRatio})`, transformOrigin: "top center" }
+                : {}),
+            }}
           >
             {Array.from({ length: numPages }, (_, idx) => (
               <PdfPageView

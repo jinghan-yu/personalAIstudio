@@ -473,7 +473,7 @@ export function InspectorPane({
 
   return (
     <aside
-      className="h-full w-full flex flex-col pt-safe pb-safe"
+      className="h-full w-full min-w-0 flex flex-col overflow-hidden pt-safe pb-safe"
       style={{
         backgroundColor: "var(--bg-sidebar)",
         borderLeft: "1px solid var(--border-subtle)",
@@ -533,12 +533,14 @@ export function InspectorPane({
         </div>
       </div>
 
-      {/* Desktop Compact Tabs Header */}
+      {/* Desktop Zero-Overflow Compact Tabs Header (all tabs + close always visible) */}
       <div
-        className="hidden lg:flex h-[52px] px-2.5 items-center justify-between gap-1 shrink-0"
+        className="hidden lg:flex px-2 py-1.5 items-center gap-1 shrink-0 min-w-0"
         style={{ borderBottom: "1px solid var(--border-subtle)" }}
       >
-        <div className="flex items-center gap-0.5 overflow-x-auto no-scrollbar">
+        <div
+          className={`grid ${tabs.length === 6 ? "grid-cols-6" : "grid-cols-5"} gap-0.5 flex-1 min-w-0`}
+        >
           {tabs.map((item) => {
             const Icon = item.icon;
             const active = tab === item.id;
@@ -546,16 +548,22 @@ export function InspectorPane({
               <button
                 key={item.id}
                 type="button"
+                title={item.label}
                 onClick={() => setTab(item.id)}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1.5 text-[11.5px] font-medium transition-colors cursor-pointer shrink-0"
+                className="relative flex flex-col items-center justify-center gap-0.5 rounded-lg py-1 px-0.5 text-[10.5px] font-medium transition-colors cursor-pointer min-w-0"
                 style={{
                   backgroundColor: active ? "var(--bg-surface)" : "transparent",
                   color: active ? "var(--text-primary)" : "var(--text-secondary)",
                   border: active ? "1px solid var(--border-subtle)" : "1px solid transparent",
                 }}
               >
-                <Icon className="w-3.5 h-3.5" />
-                <span>{item.label}</span>
+                <Icon className="w-3.5 h-3.5 shrink-0" />
+                <span className="truncate max-w-full leading-tight">{item.shortLabel}</span>
+                {item.badge && item.badge > 0 && (
+                  <span className="absolute top-0.5 right-0.5 min-w-[13px] h-[13px] px-0.5 rounded-full bg-blue-500 text-white text-[9px] font-bold flex items-center justify-center leading-none">
+                    {item.badge > 9 ? "9+" : item.badge}
+                  </span>
+                )}
               </button>
             );
           })}
@@ -574,7 +582,7 @@ export function InspectorPane({
 
       {/* Tab 0: Personal Assistant */}
       {tab === "assistant" && (
-        <div className="flex-1 min-h-0">
+        <div className="flex-1 min-h-0 min-w-0 w-full overflow-hidden">
           <AssistantPanel
             enginesMeta={enginesMeta}
             refreshTrigger={assistantRefreshTrigger}
@@ -587,7 +595,7 @@ export function InspectorPane({
       {/* Tab 1: Remote File Explorer & Streaming Large-File Upload */}
       {tab === "files" && (
         <div
-          className="flex-1 flex flex-col min-h-0 relative"
+          className="flex-1 flex flex-col min-h-0 min-w-0 w-full overflow-hidden relative"
           onDragOver={(e) => {
             if (previewFile) return;
             e.preventDefault();

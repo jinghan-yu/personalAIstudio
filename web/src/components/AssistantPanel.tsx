@@ -220,30 +220,30 @@ export function AssistantPanel({
   };
 
   return (
-    <div className="h-full flex flex-col overflow-hidden">
+    <div className="h-full w-full min-w-0 flex flex-col overflow-hidden">
       {/* Top Hero Card */}
       <div
-        className="px-3.5 py-3 space-y-2.5 shrink-0"
+        className="px-3 py-2.5 space-y-2.5 shrink-0 min-w-0"
         style={{ borderBottom: "1px solid var(--border-subtle)" }}
       >
-        <div className="flex items-center justify-between gap-2">
-          <div className="min-w-0">
+        <div className="flex items-center justify-between gap-1.5 min-w-0">
+          <div className="min-w-0 flex-1">
             <div className="flex items-center gap-1.5 text-[14px] font-semibold">
               <Sparkles className="w-4 h-4 text-amber-400 shrink-0" />
-              <span>个人事务助理</span>
+              <span className="truncate">个人事务助理</span>
             </div>
-            <div className="text-[11.5px] mt-0.5" style={{ color: "var(--text-muted)" }}>
-              {today} {snap?.weekday || ""} · 共享表 & Skill · 内核可选
+            <div className="text-[11px] mt-0.5 truncate" style={{ color: "var(--text-muted)" }}>
+              {today} {snap?.weekday || ""} · 共享表 & Skill
             </div>
           </div>
 
-          <div className="flex items-center gap-1.5 shrink-0">
+          <div className="flex items-center gap-0.5 shrink-0">
             {onOpenNotify && (
               <button
                 type="button"
                 onClick={onOpenNotify}
                 title="开启本机推送通知（无需装其他 App）"
-                className="p-2 rounded-xl hover:bg-white/10 transition-colors cursor-pointer"
+                className="p-1.5 rounded-xl hover:bg-white/10 transition-colors cursor-pointer"
                 style={{ color: "var(--text-secondary)" }}
               >
                 <Bell className="w-4 h-4" />
@@ -253,7 +253,7 @@ export function AssistantPanel({
               type="button"
               onClick={load}
               title="刷新事务表"
-              className="p-2 rounded-xl hover:bg-white/10 transition-colors cursor-pointer"
+              className="p-1.5 rounded-xl hover:bg-white/10 transition-colors cursor-pointer"
               style={{ color: "var(--text-secondary)" }}
             >
               <RefreshCw className={`w-4 h-4 ${loading ? "animate-spin" : ""}`} />
@@ -262,7 +262,7 @@ export function AssistantPanel({
               type="button"
               onClick={() => setShowSettings((v) => !v)}
               title="提醒时间与 AI 内核设置"
-              className="p-2 rounded-xl transition-colors cursor-pointer"
+              className="p-1.5 rounded-xl transition-colors cursor-pointer"
               style={{
                 backgroundColor: showSettings ? "var(--bg-surface-2)" : "transparent",
                 color: showSettings ? "var(--text-primary)" : "var(--text-secondary)",
@@ -274,79 +274,79 @@ export function AssistantPanel({
         </div>
 
         {/* Summary Stats */}
-        <div className="grid grid-cols-3 gap-2">
+        <div className="grid grid-cols-3 gap-1.5 min-w-0">
           <div
-            className="rounded-xl px-2.5 py-2 text-center"
+            className="rounded-xl px-1.5 py-2 text-center min-w-0"
             style={{
               backgroundColor: counts.overdue > 0 ? "rgba(239,68,68,0.12)" : "var(--bg-surface-2)",
               border: counts.overdue > 0 ? "1px solid rgba(239,68,68,0.28)" : "1px solid var(--border-subtle)",
             }}
           >
-            <div className={`text-[17px] font-bold font-mono ${counts.overdue > 0 ? "text-red-400" : ""}`}>
+            <div className={`text-[16px] font-bold font-mono ${counts.overdue > 0 ? "text-red-400" : ""}`}>
               {counts.overdue}
             </div>
-            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            <div className="text-[11px] truncate" style={{ color: "var(--text-muted)" }}>
               已逾期
             </div>
           </div>
           <div
-            className="rounded-xl px-2.5 py-2 text-center"
+            className="rounded-xl px-1.5 py-2 text-center min-w-0"
             style={{
               backgroundColor: counts.todayDue > 0 ? "rgba(59,130,246,0.12)" : "var(--bg-surface-2)",
               border: counts.todayDue > 0 ? "1px solid rgba(59,130,246,0.28)" : "1px solid var(--border-subtle)",
             }}
           >
-            <div className={`text-[17px] font-bold font-mono ${counts.todayDue > 0 ? "text-blue-400" : ""}`}>
+            <div className={`text-[16px] font-bold font-mono ${counts.todayDue > 0 ? "text-blue-400" : ""}`}>
               {counts.todayDue}
             </div>
-            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            <div className="text-[11px] truncate" style={{ color: "var(--text-muted)" }}>
               今日待办
             </div>
           </div>
           <div
-            className="rounded-xl px-2.5 py-2 text-center"
+            className="rounded-xl px-1.5 py-2 text-center min-w-0"
             style={{
               backgroundColor: "var(--bg-surface-2)",
               border: "1px solid var(--border-subtle)",
             }}
           >
-            <div className="text-[17px] font-bold font-mono">{counts.active}</div>
-            <div className="text-[11px]" style={{ color: "var(--text-muted)" }}>
+            <div className="text-[16px] font-bold font-mono">{counts.active}</div>
+            <div className="text-[11px] truncate" style={{ color: "var(--text-muted)" }}>
               全部待办
             </div>
           </div>
         </div>
 
         {/* Action Buttons */}
-        <div className="flex items-center gap-2">
+        <div className="flex items-center gap-1.5 min-w-0">
           <button
             type="button"
             onClick={onOpenAssistantChat}
-            className="flex-1 inline-flex items-center justify-center gap-1.5 rounded-xl px-3 py-2 text-[13px] font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer"
+            className="flex-1 min-w-0 inline-flex items-center justify-center gap-1.5 rounded-xl px-2.5 py-2 text-[12.5px] font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer"
           >
-            <MessageSquareText className="w-4 h-4" />
-            <span>和助理对话</span>
+            <MessageSquareText className="w-3.5 h-3.5 shrink-0" />
+            <span className="truncate">和助理对话</span>
           </button>
           <button
             type="button"
             onClick={() => handleTrigger("morning")}
             disabled={triggerBusy}
             title="立即让助理生成今日简报"
-            className="inline-flex items-center gap-1 rounded-xl px-3 py-2 text-[12.5px] font-medium hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-50"
+            className="inline-flex items-center gap-1 rounded-xl px-2.5 py-2 text-[12px] font-medium hover:bg-white/10 transition-colors cursor-pointer disabled:opacity-50 shrink-0"
             style={{
               backgroundColor: "var(--bg-surface-2)",
               border: "1px solid var(--border-subtle)",
               color: "var(--text-primary)",
             }}
           >
-            <Sun className="w-3.5 h-3.5 text-amber-400" />
+            <Sun className="w-3.5 h-3.5 text-amber-400 shrink-0" />
             <span>今日简报</span>
           </button>
           <button
             type="button"
             onClick={() => setShowAddForm((v) => !v)}
             title="手动添加一条事务"
-            className="inline-flex items-center justify-center rounded-xl p-2 hover:bg-white/10 transition-colors cursor-pointer"
+            className="inline-flex items-center justify-center rounded-xl p-2 hover:bg-white/10 transition-colors cursor-pointer shrink-0"
             style={{
               backgroundColor: showAddForm ? "rgba(59,130,246,0.18)" : "var(--bg-surface-2)",
               border: "1px solid var(--border-subtle)",
@@ -384,7 +384,7 @@ export function AssistantPanel({
       </div>
 
       {/* Scrollable Body */}
-      <div className="flex-1 min-h-0 overflow-y-auto px-3.5 py-3 space-y-3">
+      <div className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 py-2.5 space-y-2.5">
         {/* Settings Drawer */}
         {showSettings && cfg && (
           <div
@@ -775,9 +775,9 @@ export function AssistantPanel({
                   </button>
 
                   <div className="min-w-0 flex-1 space-y-1">
-                    <div className="flex items-start justify-between gap-2">
+                    <div className="flex items-start justify-between gap-2 min-w-0">
                       <div
-                        className={`text-[14px] font-medium leading-snug ${
+                        className={`text-[13.5px] font-medium leading-snug break-words [overflow-wrap:anywhere] min-w-0 flex-1 ${
                           isDone ? "line-through" : ""
                         }`}
                       >
@@ -864,7 +864,10 @@ export function AssistantPanel({
                     )}
 
                     {item.notes && (
-                      <div className="text-[12px] leading-relaxed" style={{ color: "var(--text-secondary)" }}>
+                      <div
+                        className="text-[12px] leading-relaxed break-words [overflow-wrap:anywhere]"
+                        style={{ color: "var(--text-secondary)" }}
+                      >
                         {item.notes}
                       </div>
                     )}

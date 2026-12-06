@@ -806,7 +806,9 @@ export function App() {
     >
       {/* Desktop Left Sidebar */}
       {desktopSidebarOpen && (
-        <div className="hidden lg:block w-[272px] shrink-0 h-full">{sidebarNode}</div>
+        <div className="hidden lg:block w-[248px] xl:w-[272px] shrink-0 h-full overflow-hidden">
+          {sidebarNode}
+        </div>
       )}
 
       {/* Mobile Left Sidebar Drawer — silky iOS slide-in */}
@@ -898,7 +900,7 @@ export function App() {
 
       {/* Desktop Right Auxiliary Inspector */}
       {inspectorOpen && (
-        <div className="hidden lg:block w-[372px] shrink-0 h-full">
+        <div className="hidden lg:block w-[356px] xl:w-[392px] max-w-[42vw] shrink-0 h-full overflow-hidden">
           <InspectorPane
             userRole={user.role}
             projectPath={selectedProjectPath}
