@@ -1,6 +1,7 @@
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { api, openRunStream } from "./api";
 import { ChatCanvas } from "./components/ChatCanvas";
+import { ImageLightbox } from "./components/ImageLightbox";
 import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
 import { LoginScreen } from "./components/LoginScreen";
 import { NotifyModal } from "./components/NotifyModal";
@@ -8,6 +9,7 @@ import { QuotaModal } from "./components/QuotaModal";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadPatrolModal } from "./components/ThreadPatrolModal";
 import { TopBar } from "./components/TopBar";
+import { safeDownloadFile } from "./lib/download";
 import type {
   ActiveRunInfo,
   Attachment,
@@ -93,6 +95,25 @@ export function App() {
   const [assistantPendingCount, setAssistantPendingCount] = useState(0);
   const [assistantRefreshTick, setAssistantRefreshTick] = useState(0);
   const [notifyOpen, setNotifyOpen] = useState(false);
+  const [lightboxImage, setLightboxImage] = useState<{
+    url: string;
+    downloadUrl: string;
+    name: string;
+  } | null>(null);
+  const [downloadBusyName, setDownloadBusyName] = useState<string | null>(null);
+  const [pendingShareFile, setPendingShareFile] = useState<File | null>(null);
+
+  const handlePreviewImage = useCallback((url: string, name: string, downloadUrl: string) => {
+    setLightboxImage({ url, name, downloadUrl });
+  }, []);
+
+  const handleDownloadFile = useCallback((downloadUrl: string, name: string) => {
+    setPendingShareFile(null);
+    void safeDownloadFile(downloadUrl, name, {
+      onBusyChange: setDownloadBusyName,
+      onNeedTapShare: (file) => setPendingShareFile(file),
+    });
+  }, []);
 
   // Apply Dark/Light theme to <html> & iOS status bar color
   useEffect(() => {
@@ -857,6 +878,8 @@ export function App() {
             setPendingAttachments((prev) => prev.filter((a) => a.path !== p))
           }
           onOpenWorkspaceFile={handleOpenWorkspaceFile}
+          onPreviewImage={handlePreviewImage}
+          onDownloadFile={handleDownloadFile}
         />
       </main>
 
@@ -882,6 +905,8 @@ export function App() {
             onRefreshProjects={refreshProjects}
             onJumpToThread={handleSelectThread}
             onStopRun={handleStopSpecificRun}
+            onPreviewImage={handlePreviewImage}
+            onDownloadFile={handleDownloadFile}
             onClose={() => setInspectorOpen(false)}
           />
         </div>
@@ -925,10 +950,58 @@ export function App() {
               handleSelectThread(id);
             }}
             onStopRun={handleStopSpecificRun}
+            onPreviewImage={handlePreviewImage}
+            onDownloadFile={handleDownloadFile}
             onClose={() => setInspectorOpen(false)}
           />
         </div>
       </div>
+
+      {lightboxImage && (
+        <ImageLightbox
+          url={lightboxImage.url}
+          downloadUrl={lightboxImage.downloadUrl}
+          name={lightboxImage.name}
+          onClose={() => setLightboxImage(null)}
+          onNeedTapShare={(file) => setPendingShareFile(file)}
+        />
+      )}
+
+      {downloadBusyName && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[70] rounded-full px-4 py-2 text-[13px] bg-slate-900/95 text-white border border-white/15 shadow-2xl flex items-center gap-2 max-w-[90vw]">
+          <span className="w-2 h-2 rounded-full bg-blue-400 animate-pulse shrink-0" />
+          <span className="truncate">正在准备 {downloadBusyName} ...</span>
+        </div>
+      )}
+
+      {pendingShareFile && (
+        <div className="fixed bottom-6 left-1/2 -translate-x-1/2 z-[70] rounded-2xl px-4 py-2.5 text-[13px] bg-slate-900/95 text-white border border-white/20 shadow-2xl flex items-center gap-3 max-w-[92vw]">
+          <span className="truncate max-w-[180px] font-mono text-[12px]">
+            {pendingShareFile.name}
+          </span>
+          <button
+            type="button"
+            onClick={() => {
+              const file = pendingShareFile;
+              setPendingShareFile(null);
+              const nav = navigator as Navigator & { canShare?: (d: ShareData) => boolean };
+              if (nav.share && nav.canShare?.({ files: [file] })) {
+                void nav.share({ files: [file], title: file.name }).catch(() => {});
+              }
+            }}
+            className="rounded-xl px-3 py-1.5 bg-blue-600 hover:bg-blue-500 text-white font-medium shrink-0 cursor-pointer"
+          >
+            保存 / 分享
+          </button>
+          <button
+            type="button"
+            onClick={() => setPendingShareFile(null)}
+            className="text-white/60 hover:text-white px-1 cursor-pointer shrink-0"
+          >
+            关闭
+          </button>
+        </div>
+      )}
 
       {notifyOpen && <NotifyModal onClose={() => setNotifyOpen(false)} />}
       {quotaOpen && (

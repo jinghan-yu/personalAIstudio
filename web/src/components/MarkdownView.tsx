@@ -4,17 +4,20 @@ import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
 import rehypeHighlight from "rehype-highlight";
-import { Check, Copy, Download, FileText, Folder } from "lucide-react";
+import { Check, Copy, Download, FileText, Folder, Image as ImageIcon } from "lucide-react";
 import { withAuthUrl } from "../api";
 
 interface MarkdownViewProps {
   content: string;
   projectPath?: string;
   onOpenWorkspaceFile?: (absPath: string, isDir: boolean) => void;
+  onPreviewImage?: (url: string, name: string, downloadUrl: string) => void;
+  onDownloadFile?: (downloadUrl: string, name: string) => void;
 }
 
+const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
 const DOWNLOAD_EXT_RE =
-  /\.(zip|tar|gz|tgz|bz2|xz|7z|rar|pdf|pt|pth|safetensors|ckpt|onnx|bin|npy|npz|parquet|xlsx|xls|docx|doc|pptx|ppt|mp4|mov|webm|mp3|wav|png|jpe?g|gif|webp|avif)$/i;
+  /\.(zip|tar|gz|tgz|bz2|xz|7z|rar|pt|pth|safetensors|ckpt|onnx|bin|npy|npz|parquet|xlsx|xls|docx|doc|pptx|ppt|mp4|mov|webm|mp3|wav)$/i;
 
 function safeUrlTransform(url: string): string {
   const trimmed = (url || "").trim();
@@ -147,6 +150,8 @@ export const MarkdownView = React.memo(function MarkdownView({
   content,
   projectPath,
   onOpenWorkspaceFile,
+  onPreviewImage,
+  onDownloadFile,
 }: MarkdownViewProps) {
   return (
     <div className="rs-prose w-full max-w-full min-w-0">
@@ -160,6 +165,27 @@ export const MarkdownView = React.memo(function MarkdownView({
               <div className="my-3 w-full max-w-full overflow-x-auto overscroll-x-contain touch-pan-x">
                 <table>{children}</table>
               </div>
+            );
+          },
+          img({ src, alt }) {
+            const localImg = resolveWorkspaceHref(src, projectPath);
+            const rawUrl = localImg
+              ? withAuthUrl(`/api/files/raw?path=${encodeURIComponent(localImg.absPath)}`)
+              : src || "";
+            const downloadUrl = localImg
+              ? withAuthUrl(`/api/files/raw?path=${encodeURIComponent(localImg.absPath)}&download=1`)
+              : rawUrl;
+            const label = alt || localImg?.filename || "image";
+            return (
+              <img
+                src={rawUrl}
+                alt={label}
+                onClick={() => {
+                  if (rawUrl && onPreviewImage) onPreviewImage(rawUrl, localImg?.filename || label, downloadUrl);
+                }}
+                className="my-2 max-w-full max-h-[360px] rounded-xl border object-contain cursor-zoom-in"
+                style={{ borderColor: "var(--border-subtle)" }}
+              />
             );
           },
           pre({ children }) {
@@ -177,10 +203,31 @@ export const MarkdownView = React.memo(function MarkdownView({
             if (localTarget) {
               const labelIsDir = extractText(children).trim().endsWith("/");
               const isDir = localTarget.isDir || labelIsDir;
+              const rawUrl = withAuthUrl(
+                `/api/files/raw?path=${encodeURIComponent(localTarget.absPath)}`
+              );
               const downloadUrl = withAuthUrl(
                 `/api/files/raw?path=${encodeURIComponent(localTarget.absPath)}&download=1`
               );
+              const isImage = !isDir && IMAGE_EXT_RE.test(localTarget.filename);
               const isDownloadable = !isDir && DOWNLOAD_EXT_RE.test(localTarget.filename);
+
+              if (isImage && onPreviewImage) {
+                return (
+                  <a
+                    href="#preview-image"
+                    title={`预览图片 ${localTarget.absPath}`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onPreviewImage(rawUrl, localTarget.filename, downloadUrl);
+                    }}
+                    className="inline [overflow-wrap:anywhere] cursor-pointer"
+                  >
+                    <ImageIcon className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
+                    <span>{children}</span>
+                  </a>
+                );
+              }
 
               if (isDownloadable || (!isDir && !onOpenWorkspaceFile)) {
                 return (
@@ -188,7 +235,13 @@ export const MarkdownView = React.memo(function MarkdownView({
                     href={downloadUrl}
                     download={localTarget.filename}
                     title={`点击下载 ${localTarget.absPath}`}
-                    className="inline [overflow-wrap:anywhere]"
+                    onClick={(e) => {
+                      if (onDownloadFile) {
+                        e.preventDefault();
+                        onDownloadFile(downloadUrl, localTarget.filename);
+                      }
+                    }}
+                    className="inline [overflow-wrap:anywhere] cursor-pointer"
                   >
                     <Download className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
                     <span>{children}</span>

@@ -56,6 +56,8 @@ interface InspectorPaneProps {
   onRefreshProjects: () => void;
   onJumpToThread: (threadId: string) => void;
   onStopRun: (runId: string) => void;
+  onPreviewImage?: (url: string, name: string, downloadUrl: string) => void;
+  onDownloadFile?: (downloadUrl: string, name: string) => void;
   onClose: () => void;
 }
 
@@ -157,6 +159,8 @@ export function InspectorPane({
   onRefreshProjects,
   onJumpToThread,
   onStopRun,
+  onPreviewImage,
+  onDownloadFile,
   onClose,
 }: InspectorPaneProps) {
   const [internalTab, setInternalTab] = useState<InspectorTab>("assistant");
@@ -644,15 +648,20 @@ export function InspectorPane({
             </div>
 
             {previewFile ? (
-              <a
-                href={withAuthUrl(`/api/files/raw?path=${encodeURIComponent(previewFile.path)}&download=1`)}
-                download={previewFile.name}
+              <button
+                type="button"
+                onClick={() => {
+                  const dlUrl = withAuthUrl(
+                    `/api/files/raw?path=${encodeURIComponent(previewFile.path)}&download=1`
+                  );
+                  onDownloadFile?.(dlUrl, previewFile.name);
+                }}
                 title={`下载 ${previewFile.name}`}
-                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium bg-blue-600/90 hover:bg-blue-500 text-white transition-colors shrink-0"
+                className="inline-flex items-center gap-1 rounded-lg px-2 py-1 text-[11.5px] font-medium bg-blue-600/90 hover:bg-blue-500 text-white transition-colors cursor-pointer shrink-0"
               >
                 <Download className="w-3.5 h-3.5" />
                 <span>下载</span>
-              </a>
+              </button>
             ) : (
               <div className="flex items-center gap-1 shrink-0">
                 <button
@@ -761,7 +770,15 @@ export function InspectorPane({
                     <img
                       src={withAuthUrl(previewFile.url)}
                       alt={previewFile.name}
-                      className="max-w-full rounded-xl border shadow"
+                      onClick={() => {
+                        if (!previewFile.url) return;
+                        onPreviewImage?.(
+                          withAuthUrl(previewFile.url),
+                          previewFile.name,
+                          withAuthUrl(`${previewFile.url}&download=1`)
+                        );
+                      }}
+                      className="max-w-full rounded-xl border shadow cursor-zoom-in"
                       style={{ borderColor: "var(--border-subtle)" }}
                     />
                   </div>
@@ -775,13 +792,19 @@ export function InspectorPane({
                   <div className="p-6 text-center text-[13px] space-y-3" style={{ color: "var(--text-secondary)" }}>
                     <p>二进制 / 权重文件（{formatBytes(previewFile.size)}）</p>
                     {previewFile.url && (
-                      <a
-                        href={withAuthUrl(`${previewFile.url}&download=1`)}
-                        className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-[13px] font-medium"
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onDownloadFile?.(
+                            withAuthUrl(`${previewFile.url}&download=1`),
+                            previewFile.name
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-[13px] font-medium cursor-pointer"
                       >
                         <Download className="w-4 h-4" />
                         <span>下载到本地</span>
-                      </a>
+                      </button>
                     )}
                   </div>
                 ) : (

@@ -69,6 +69,8 @@ interface ChatCanvasProps {
   onUploadFiles: (files: FileList | File[]) => void;
   onRemoveAttachment: (path: string) => void;
   onOpenWorkspaceFile?: (absPath: string, isDir: boolean) => void;
+  onPreviewImage?: (url: string, name: string, downloadUrl: string) => void;
+  onDownloadFile?: (downloadUrl: string, name: string) => void;
 }
 
 function ThinkingCard({ thinking, isRunning }: { thinking: string; isRunning: boolean }) {
@@ -282,6 +284,8 @@ export function ChatCanvas({
   onUploadFiles,
   onRemoveAttachment,
   onOpenWorkspaceFile,
+  onPreviewImage,
+  onDownloadFile,
 }: ChatCanvasProps) {
   const [input, setInput] = useState("");
   const [isDragging, setIsDragging] = useState(false);
@@ -780,12 +784,17 @@ export function ChatCanvas({
                       <div className="flex flex-wrap justify-end gap-2 max-w-[85%]">
                         {msg.attachments.map((att) =>
                           att.mimeType.startsWith("image/") ? (
-                            <a
+                            <button
                               key={att.path}
-                              href={withAuthUrl(att.url)}
-                              target="_blank"
-                              rel="noreferrer"
-                              className="block overflow-hidden rounded-xl border max-w-[200px]"
+                              type="button"
+                              onClick={() => {
+                                const raw = withAuthUrl(att.url);
+                                const dl = withAuthUrl(
+                                  att.url.includes("?") ? `${att.url}&download=1` : `${att.url}?download=1`
+                                );
+                                onPreviewImage?.(raw, att.name, dl);
+                              }}
+                              className="block overflow-hidden rounded-xl border max-w-[200px] cursor-zoom-in p-0 bg-transparent"
                               style={{ borderColor: "var(--border-subtle)" }}
                             >
                               <img
@@ -793,7 +802,7 @@ export function ChatCanvas({
                                 alt={att.name}
                                 className="max-h-[140px] object-cover"
                               />
-                            </a>
+                            </button>
                           ) : (
                             <span
                               key={att.path}
@@ -926,6 +935,8 @@ export function ChatCanvas({
                       content={msg.content}
                       projectPath={selectedProjectPath}
                       onOpenWorkspaceFile={onOpenWorkspaceFile}
+                      onPreviewImage={onPreviewImage}
+                      onDownloadFile={onDownloadFile}
                     />
                   ) : running ? (
                     <div className="flex items-center gap-1.5 py-2" style={{ color: "var(--text-muted)" }}>
