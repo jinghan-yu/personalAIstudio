@@ -14,7 +14,7 @@ Most CLI agents (`agy`, `codex`, `claude`) are amazing in a desktop terminal, ye
 
 - **Unified 3-Engine Workbench (`agy` · `codex` · `claude`)**: Auto-detects installed CLIs (works even if you only have 1 engine). Reuses your existing subscriptions — no extra API keys required.
 - **Clean Model + Reasoning Intensity Split**: Automatically splits Antigravity/Gemini models (e.g., `Gemini 4 Neon` + `Low / Medium / High / XHigh`) and Codex reasoning efforts while preserving exact CLI flags underneath.
-- **Native Mobile & Desktop UX**: Silky iOS push-sheet full-screen drawers with swipe gestures, collapsed 1-line tool execution summaries (tap to expand details), Markdown + KaTeX LaTeX rendering, voice dictation, image/PDF uploads, Git Diff viewer, Git Worktree parallel branching, and customizable Admin Terminal shortcuts.
+- **Native Mobile & Desktop UX**: Silky iOS push-sheet full-screen drawers with swipe gestures, collapsed 1-line tool execution summaries (tap to expand details), Markdown + KaTeX LaTeX rendering, voice dictation, **streaming large-file uploads (up to 10 GB with live progress bar, speed, ETA, cancel & 1-click download for model weights/datasets)**, Git Diff viewer, Git Worktree parallel branching, and customizable Admin Terminal shortcuts.
 - **Zero-App iOS 16.4+ & Desktop Native Push (Web Push / VAPID)**: Add Research Studio to your iPhone Home Screen and get lock-screen notifications when long tasks finish, GPU queues change, or personal deadlines approach — **no third-party app required** (optional Bark fallback also included).
 - **Persistent Scheduled Patrols & Native `schedule` Handoff**:
   - **Zero-token Shell patrols** (e.g. Slurm `squeue`, `nvidia-smi`, disk quota) with smart change detection so you only get alerted on real state changes.
@@ -63,13 +63,13 @@ Example prompt in Antigravity / Claude Code / Codex:
 
 ---
 
-## 3 Deployment Tiers
+## 3 Deployment Tiers (Pick What Fits Your Need)
 
-| Tier | Setup | Cost | Best For |
+| Tier | Core Purpose | Setup | Cost |
 |---|---|---|---|
-| **1. Local + Tailscale Serve** | `tailscale serve --bg http://127.0.0.1:8787` | Free | Personal MacBook / lab Linux workstation |
-| **2. Local + Cloudflare Tunnel** | `cloudflared tunnel` → custom domain | Free | Access from iPhone with no VPN client |
-| **3. Home/Lab Host + Caddy VPS** | Tailscale mesh + `deploy/Caddyfile.example` | ~$3–5/mo | Residential IP hosting + fast mobile access everywhere |
+| **1. Local / Lab Host + Tailscale Serve** | **Zero-cost personal mobile remote** — control your own laptop or lab workstation from your phone in 3 minutes with automatic private HTTPS (supports iOS PWA push). | `tailscale serve --bg http://127.0.0.1:8787` | Free |
+| **2. Local / Lab Host + Cloudflare Tunnel** | **VPN-free public HTTPS & team sharing** — open directly on iPhone without any VPN client, ideal for sharing isolated workspaces with lab teammates. | `cloudflared tunnel` → custom domain | Free |
+| **3. Overseas Residential Host + Tailscale + Reverse Proxy VPS** | **Stable native residential AI environment (anti-ban / low risk for Claude, Codex & Antigravity) + fast direct mobile access** — all AI CLI traffic strictly originates from your residential host IP (never a datacenter VPS IP), while the lightweight VPS only proxies HTTPS traffic for low-latency, VPN-free 24/7 access. | Residential Mac mini / Linux + Tailscale mesh + `deploy/Caddyfile.example` | ~$3–5/mo |
 
 ---
 
