@@ -14,6 +14,39 @@
     <link rel="icon" type="image/svg+xml" href="/icon.svg" />
     <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
     <title>Research Studio — AI Research Workbench</title>
+    <script>
+      (function () {
+        try {
+          var u = new URL(location.href);
+          if (u.searchParams.has("_rs")) {
+            u.searchParams.delete("_rs");
+            history.replaceState(null, "", u.pathname + u.search + u.hash);
+          }
+        } catch (e) {}
+        function recover() {
+          try {
+            var now = Date.now();
+            var last = Number(sessionStorage.getItem("rs_asset_reload") || "0");
+            if (now - last < 15000) return;
+            sessionStorage.setItem("rs_asset_reload", String(now));
+            var next = new URL(location.href);
+            next.searchParams.set("_rs", String(now));
+            location.replace(next.toString());
+          } catch (e) {}
+        }
+        window.addEventListener(
+          "error",
+          function (ev) {
+            var t = ev && ev.target;
+            if (t && (t.tagName === "SCRIPT" || t.tagName === "LINK")) {
+              var src = t.src || t.href || "";
+              if (src.indexOf("/assets/") !== -1) recover();
+            }
+          },
+          true
+        );
+      })();
+    </script>
   </head>
   <body class="antialiased selection:bg-blue-500/25">
     <div id="root"></div>

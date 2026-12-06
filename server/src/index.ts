@@ -236,11 +236,28 @@ if (existsSync(frontendDir)) {
       next();
     }
   });
-  app.use(express.static(frontendDir));
+  app.use(
+    express.static(frontendDir, {
+      index: false,
+      setHeaders(res, filePath) {
+        if (filePath.includes(`${path.sep}assets${path.sep}`)) {
+          res.set("Cache-Control", "public, max-age=31536000, immutable");
+        } else {
+          res.set("Cache-Control", "no-cache, no-store, must-revalidate");
+        }
+      },
+    })
+  );
+  // Never serve index.html for missing static assets (prevents MIME-error blank screen in cached PWAs)
+  app.get("/assets/{*path}", (_req, res) => {
+    res.status(404).type("text/plain").send("Asset not found");
+  });
   app.get("/{*path}", (_req, res, next) => {
     const index = path.join(frontendDir, "index.html");
-    if (existsSync(index)) res.sendFile(index);
-    else next();
+    if (existsSync(index)) {
+      res.set("Cache-Control", "no-cache, no-store, must-revalidate");
+      res.sendFile(index);
+    } else next();
   });
 }
 
