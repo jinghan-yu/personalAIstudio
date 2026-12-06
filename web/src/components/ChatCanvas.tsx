@@ -548,8 +548,8 @@ export function ChatCanvas({
       )}
 
       {/* Scrollable Message Canvas */}
-      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto px-3 sm:px-6 py-5">
-        <div className="max-w-[820px] mx-auto space-y-6">
+      <div ref={scrollRef} className="flex-1 min-h-0 overflow-y-auto overflow-x-hidden px-3 sm:px-6 py-5">
+        <div className="max-w-[820px] w-full min-w-0 mx-auto space-y-6">
           {messages.length === 0 ? (
             isAssistantEmpty ? (
               <div className="min-h-[58vh] flex flex-col items-center justify-center py-8 px-3">
@@ -772,7 +772,7 @@ export function ChatCanvas({
                 const isLatestUserTurn =
                   msgIdx >= messages.length - 2 && isStreaming;
                 return (
-                  <div key={msg.id} className="group flex flex-col items-end gap-1.5">
+                  <div key={msg.id} className="group flex flex-col items-end gap-1.5 min-w-0">
                     {msg.attachments && msg.attachments.length > 0 && (
                       <div className="flex flex-wrap justify-end gap-2 max-w-[85%]">
                         {msg.attachments.map((att) =>
@@ -808,7 +808,7 @@ export function ChatCanvas({
                       </div>
                     )}
                     <div
-                      className="max-w-[86%] sm:max-w-[78%] rounded-2xl rounded-br-md px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap"
+                      className="max-w-[86%] sm:max-w-[78%] min-w-0 rounded-2xl rounded-br-md px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
                       style={{
                         backgroundColor: "var(--bg-surface-2)",
                         border: "1px solid var(--border-subtle)",
@@ -862,7 +862,7 @@ export function ChatCanvas({
               const running = msg.status === "running" || msg.status === "queued";
 
               return (
-                <div key={msg.id} className="flex flex-col gap-2">
+                <div key={msg.id} className="flex flex-col gap-2 min-w-0">
                   <div className="flex items-center flex-wrap gap-2">
                     <EnginePill engine={msgEngine} />
                     {msg.model && (

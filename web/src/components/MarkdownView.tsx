@@ -181,9 +181,9 @@ export const MarkdownView = React.memo(function MarkdownView({
                     href={downloadUrl}
                     download={localTarget.filename}
                     title={`点击下载 ${localTarget.absPath}`}
-                    className="inline-flex items-center gap-1 align-baseline"
+                    className="inline [overflow-wrap:anywhere]"
                   >
-                    <Download className="w-3.5 h-3.5 inline shrink-0" />
+                    <Download className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
                     <span>{children}</span>
                   </a>
                 );
@@ -197,12 +197,12 @@ export const MarkdownView = React.memo(function MarkdownView({
                     e.preventDefault();
                     onOpenWorkspaceFile?.(localTarget.absPath, isDir);
                   }}
-                  className="inline-flex items-center gap-1 align-baseline cursor-pointer"
+                  className="inline [overflow-wrap:anywhere] cursor-pointer"
                 >
                   {isDir ? (
-                    <Folder className="w-3.5 h-3.5 inline shrink-0" />
+                    <Folder className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
                   ) : (
-                    <FileText className="w-3.5 h-3.5 inline shrink-0" />
+                    <FileText className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
                   )}
                   <span>{children}</span>
                 </a>

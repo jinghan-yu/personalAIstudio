@@ -81,7 +81,10 @@
   font-size: 15.5px;
   line-height: 1.72;
   color: var(--text-primary);
+  min-width: 0;
+  max-width: 100%;
   word-break: break-word;
+  overflow-wrap: anywhere;
 }
 @media (min-width: 640px) {
   .rs-prose {
@@ -144,6 +147,7 @@
   color: #60a5fa;
   text-decoration: underline;
   text-underline-offset: 2px;
+  overflow-wrap: anywhere;
 }
 .rs-prose table {
   width: 100%;
@@ -170,6 +174,7 @@
   border-radius: 5px;
   background: var(--bg-surface-2);
   border: 1px solid var(--border-subtle);
+  overflow-wrap: anywhere;
 }
 .rs-prose hr {
   border: none;
