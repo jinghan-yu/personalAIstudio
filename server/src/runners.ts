@@ -350,6 +350,7 @@ function launch(
 class Parser {
   private snapshots = new Map<string, string>();
   private agyStepTextLen = new Map<number, number>();
+  private adoptedScheduleSteps = new Set<number>();
   private streamedText = false;
   private streamedThinking = false;
   failure?: string;
@@ -486,7 +487,7 @@ class Parser {
         // Native adapter for AGY's built-in `schedule` tool: hand off timer to Research Studio's persistent scheduler
         let isAdoptedScheduleStep = false;
         if (name === "schedule") {
-          if (params && (step.state === "DONE" || step.state === "ACTIVE") && !this.adoptedSchedule) {
+          if (params && (step.state === "DONE" || step.state === "ACTIVE") && !this.adoptedScheduleSteps.has(stepIdx)) {
             try {
               const adopted = adoptAgySchedule(
                 this.run.user.username,
@@ -500,6 +501,7 @@ class Parser {
                 this.run.model
               );
               if (adopted) {
+                this.adoptedScheduleSteps.add(stepIdx);
                 this.adoptedSchedule = true;
                 this.adoptedScheduleSummary = adopted.oneShot
                   ? `${adopted.intervalSeconds ?? adopted.intervalMinutes * 60}秒后单次提醒`
@@ -655,13 +657,13 @@ function readAgyTranscriptLines(conversationId: string): JsonObject[] {
 function harvestAgyTurnAfterSchedule(
   conversationId: string,
   run: Run,
-  alreadyAdoptedSchedule: boolean,
+  parser: Parser,
 ): { shouldRelease: boolean; replyText: string; extraUsage?: MessageUsage } {
   const entries = readAgyTranscriptLines(conversationId);
   if (!entries.length) {
-    return { shouldRelease: alreadyAdoptedSchedule, replyText: "" };
+    return { shouldRelease: parser.adoptedSchedule, replyText: "" };
   }
-  // Find the last USER_INPUT step (start of the current turn)
+  // Find the last USER_INPUT step (start of the current turn; tasks from prior CLI invocations are already dead)
   let startIdx = -1;
   for (let i = entries.length - 1; i >= 0; i--) {
     if (entries[i].type === "USER_INPUT") {
@@ -671,14 +673,44 @@ function harvestAgyTurnAfterSchedule(
   }
   const turnEntries = startIdx >= 0 ? entries.slice(startIdx + 1) : entries;
 
-  // Check if all still-RUNNING tasks in the entire conversation are schedule timers/crons
-  // (never prematurely abort if a real background shell command or subagent is still running!)
-  const runningEntries = entries.filter((e) => e.status === "RUNNING");
-  const hasScheduleRunning = runningEntries.some((e) => {
+  // transcript_full.jsonl is append-only: when a background task finishes, AGY does NOT mutate the
+  // original status="RUNNING" line — it appends a SYSTEM_MESSAGE reporting the finished task id.
+  // Subtract all finished/cancelled/killed task ids before checking whether any non-schedule task is still alive.
+  const finishedTaskIds = new Set<string>();
+  for (const e of turnEntries) {
+    const c = typeof e.content === "string" ? e.content : "";
+    if (c) {
+      for (const m of c.matchAll(/Task id "([^"]+)"\s+(?:finished|failed|cancelled|canceled|killed|stopped)/gi)) {
+        if (m[1]) finishedTaskIds.add(m[1]);
+      }
+      if (/finished with result:|cancelled|canceled|killed|stopped|exited/i.test(c)) {
+        for (const m of c.matchAll(/sender=([^\s]+)/g)) {
+          if (m[1]) finishedTaskIds.add(m[1]);
+        }
+      }
+    }
+    if (e.type === "PLANNER_RESPONSE" && Array.isArray(e.tool_calls)) {
+      for (const tc of e.tool_calls) {
+        if (tc?.name === "manage_task" && tc?.args?.Action === "kill" && typeof tc?.args?.TaskId === "string") {
+          finishedTaskIds.add(tc.args.TaskId);
+        }
+      }
+    }
+  }
+
+  const activeTurnTasks = turnEntries.filter((e) => {
+    if (e.status !== "RUNNING") return false;
+    const c = typeof e.content === "string" ? e.content : "";
+    const tidMatch = /with task id:\s*([^\s]+)/i.exec(c);
+    if (tidMatch?.[1] && finishedTaskIds.has(tidMatch[1])) return false;
+    return true;
+  });
+
+  const hasScheduleRunning = activeTurnTasks.some((e) => {
     const c = typeof e.content === "string" ? e.content : "";
     return /Task Description:\s*(Timer|Cron):/i.test(c);
   });
-  const hasNonScheduleRunning = runningEntries.some((e) => {
+  const hasNonScheduleRunning = activeTurnTasks.some((e) => {
     const c = typeof e.content === "string" ? e.content : "";
     return !/Task Description:\s*(Timer|Cron):/i.test(c);
   });
@@ -686,77 +718,79 @@ function harvestAgyTurnAfterSchedule(
   if (hasNonScheduleRunning) {
     return { shouldRelease: false, replyText: "" };
   }
-  if (!alreadyAdoptedSchedule && !hasScheduleRunning) {
+  if (!parser.adoptedSchedule && !hasScheduleRunning) {
     return { shouldRelease: false, replyText: "" };
   }
 
-  // Collect all PLANNER_RESPONSE texts produced in this turn (before any schedule firing SYSTEM_MESSAGE)
-  const replyParts: string[] = [];
+  // Fallback adoption: if AGY's stream-json stdout was head-of-line blocked before emitting the latest
+  // `schedule` tool call, adopt the newest `schedule` call directly from transcript_full.jsonl.
+  let latestScheduleArgs: JsonObject | undefined;
+  for (let i = turnEntries.length - 1; i >= 0; i--) {
+    const e = turnEntries[i];
+    if (e.type === "PLANNER_RESPONSE" && Array.isArray(e.tool_calls)) {
+      for (let k = e.tool_calls.length - 1; k >= 0; k--) {
+        const tc = e.tool_calls[k];
+        if (tc?.name === "schedule" && tc?.args && typeof tc.args === "object") {
+          latestScheduleArgs = tc.args;
+          break;
+        }
+      }
+      if (latestScheduleArgs) break;
+    }
+  }
+  if (latestScheduleArgs) {
+    try {
+      const adopted = adoptAgySchedule(
+        run.user.username,
+        run.threadId,
+        {
+          DurationSeconds: typeof latestScheduleArgs.DurationSeconds === "number" ? latestScheduleArgs.DurationSeconds : undefined,
+          CronExpression: typeof latestScheduleArgs.CronExpression === "string" ? latestScheduleArgs.CronExpression : undefined,
+          Prompt: typeof latestScheduleArgs.Prompt === "string" ? latestScheduleArgs.Prompt : undefined,
+        },
+        run.engine,
+        run.model
+      );
+      if (adopted) {
+        parser.adoptedSchedule = true;
+        parser.adoptedScheduleSummary = adopted.oneShot
+          ? `${adopted.intervalSeconds ?? adopted.intervalMinutes * 60}秒后单次提醒`
+          : `每 ${adopted.intervalMinutes} 分钟定时巡检`;
+      }
+    } catch {
+      // ignore fallback adoption error
+    }
+  }
+
+  // Collect usage and the final user-facing PLANNER_RESPONSE text for this turn
   let inputTokens = 0;
   let outputTokens = 0;
-  const seenToolIds = new Set((run.assistant.tools || []).map((t) => t.id));
-  const pendingTools: ToolEvent[] = [];
+  let lastNonEmptyReply = "";
+  const trailingReplies: string[] = [];
+  let hitNonPlannerFromEnd = false;
 
-  for (const e of turnEntries) {
+  for (let i = turnEntries.length - 1; i >= 0; i--) {
+    const e = turnEntries[i];
     if (e.type === "PLANNER_RESPONSE") {
       if (typeof e.input_tokens === "number") inputTokens += e.input_tokens;
       if (typeof e.output_tokens === "number") outputTokens += e.output_tokens;
-      if (typeof e.content === "string" && e.content.trim()) {
-        replyParts.push(e.content.trim());
+      const text = typeof e.content === "string" ? e.content.trim() : "";
+      if (text) {
+        if (!lastNonEmptyReply) lastNonEmptyReply = text;
+        if (!hitNonPlannerFromEnd) trailingReplies.unshift(text);
       }
-      if (Array.isArray(e.tool_calls)) {
-        for (let k = 0; k < e.tool_calls.length; k++) {
-          const tc = e.tool_calls[k];
-          const tcName = typeof tc?.name === "string" ? tc.name : "";
-          if (!tcName || tcName === "schedule") continue;
-          const syntheticId = `tr_${e.step_index}_${k}`;
-          if (!seenToolIds.has(syntheticId)) {
-            seenToolIds.add(syntheticId);
-            const args = tc.args && typeof tc.args === "object" ? tc.args : undefined;
-            const kind: ToolEvent["kind"] =
-              tcName === "run_command" || tcName === "execute_command"
-                ? "command"
-                : /file|dir|edit|replace|write|read|view/i.test(tcName)
-                  ? "file"
-                  : "tool";
-            const rawDetail =
-              kind === "command"
-                ? asText(args?.CommandLine ?? args?.command)
-                : kind === "file"
-                  ? asText(args?.Path ?? args?.AbsolutePath ?? args?.TargetFile ?? args?.path)
-                  : "";
-            const cleanDetail = rawDetail ? rawDetail.replace(/^"|"$/g, "").replace(/\s+/g, " ").trim().slice(0, 90) : "";
-            pendingTools.push({
-              id: syntheticId,
-              title: cleanDetail ? `${tcName}: ${cleanDetail}` : tcName,
-              kind,
-              status: "done",
-              input: args ? JSON.stringify(args, null, 2) : undefined,
-            });
-          }
-        }
-      }
+    } else if (trailingReplies.length > 0) {
+      hitNonPlannerFromEnd = true;
     }
   }
 
-  // Only append synthetic tool records for steps beyond what stdout already emitted
-  const existingTitles = new Set((run.assistant.tools || []).map((t) => t.title.split(":")[0].trim()));
-  for (const pt of pendingTools) {
-    // Avoid duplicating tools already received via stdout stream-json
-    const baseName = pt.title.split(":")[0].trim();
-    if (!existingTitles.has(baseName) || (run.assistant.tools || []).every((t) => t.title.startsWith("schedule"))) {
-      const tools = run.assistant.tools ??= [];
-      tools.push(pt);
-      emit(run, { type: "tool_event", tool: pt });
-    }
-  }
-
+  const finalReplyText = trailingReplies.length > 0 ? trailingReplies.join("\n\n") : lastNonEmptyReply;
   const extraUsage: MessageUsage | undefined =
     inputTokens > 0 || outputTokens > 0 ? { inputTokens, outputTokens } : undefined;
 
   return {
     shouldRelease: true,
-    replyText: replyParts.join("\n\n"),
+    replyText: finalReplyText,
     extraUsage,
   };
 }
@@ -812,12 +846,19 @@ async function attempt(run: Run, cwd: string, prompt: string, session?: string) 
         releaseController.abort();
         return;
       }
-      const harvested = harvestAgyTurnAfterSchedule(convId, run, parser.adoptedSchedule);
+      const harvested = harvestAgyTurnAfterSchedule(convId, run, parser);
       if (!harvested.shouldRelease) return;
 
-      if (harvested.replyText && !run.assistant.content.trim()) {
-        run.assistant.content = harvested.replyText;
-        emit(run, { type: "text_delta", delta: harvested.replyText });
+      if (harvested.replyText) {
+        const existing = run.assistant.content.trim();
+        if (!existing) {
+          run.assistant.content = harvested.replyText;
+          emit(run, { type: "text_delta", delta: harvested.replyText });
+        } else if (!existing.includes(harvested.replyText.slice(0, 80))) {
+          const extra = `\n\n${harvested.replyText}`;
+          run.assistant.content += extra;
+          emit(run, { type: "text_delta", delta: extra });
+        }
       }
       if (harvested.extraUsage) {
         run.assistant.usage = { ...(run.assistant.usage || {}), ...harvested.extraUsage };
