@@ -7,7 +7,7 @@ import express, { ErrorRequestHandler } from "express";
 import { authenticate, login, logout } from "./auth";
 import { corsOrigin, frontendDir, loadTerminalShortcuts, port, verifyInternalToken } from "./config";
 import {
-  attachmentsFor, content, createProject, gitDiff, gitStatus, projectDirectory, projects, raw, tree, upload, workspacePath,
+  attachmentsFor, content, createProject, gitDiff, gitStatus, projectDirectory, projects, raw, tree, upload, uploadStream, workspacePath,
 } from "./files";
 import {
   createWorktreeHandler, deleteWorktreeHandler, getPrefsHandler, listWorktreesHandler,
@@ -194,6 +194,7 @@ api.post("/runs/:runId/stop", (req, res) => {
 });
 
 api.post("/uploads", upload);
+api.post("/files/upload-stream", uploadStream);
 api.get("/files/tree", tree);
 api.get("/files/content", content);
 api.get("/files/raw", raw);
@@ -270,6 +271,8 @@ const server = app.listen(port, "0.0.0.0", () => {
   startSchedulerLoop();
   startAssistantLoop();
 });
+// Allow multi-GB streaming uploads and long-lived SSE connections without premature 5-min timeouts
+server.requestTimeout = 0;
 for (const signal of ["SIGINT", "SIGTERM"] as const) {
   process.once(signal, () => {
     stopSchedulerLoop();

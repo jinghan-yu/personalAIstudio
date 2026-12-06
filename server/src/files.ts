@@ -1,7 +1,9 @@
 import { execFile } from "node:child_process";
+import { randomBytes } from "node:crypto";
 import fs from "node:fs";
 import { open } from "node:fs/promises";
 import path from "node:path";
+import { Transform } from "node:stream";
 import { promisify, TextDecoder } from "node:util";
 import { Request, Response } from "express";
 import { pipeline } from "node:stream/promises";
@@ -133,7 +135,7 @@ export function tree(req: Request, res: Response) {
   const cwd = req.query.dir === undefined ? project :
     projectChild(req.user, project, requiredString(req.query.dir, "dir"));
   const entries = fs.readdirSync(cwd, { withFileTypes: true }).flatMap(entry => {
-    if (hidden.has(entry.name)) return [];
+    if (hidden.has(entry.name) || (entry.name.startsWith(".uploading-") && entry.name.endsWith(".part"))) return [];
     let filename: string;
     try {
       filename = projectChild(req.user, project, path.join(cwd, entry.name));
@@ -210,6 +212,11 @@ export async function raw(req: Request, res: Response) {
     "X-Content-Type-Options": "nosniff",
     "Referrer-Policy": "no-referrer",
     "Cache-Control": "private, no-store",
+    ...(req.query.download === "1"
+      ? {
+          "Content-Disposition": `attachment; filename*=UTF-8''${encodeURIComponent(path.basename(filename))}`,
+        }
+      : {}),
   });
   if (!size || req.method === "HEAD") {
     await handle.close();
@@ -249,6 +256,108 @@ export function upload(req: Request, res: Response) {
     };
     res.json({ attachment });
     return;
+  }
+}
+
+const maxStreamUploadBytes = Math.max(
+  10 * 1024 * 1024,
+  (Number(process.env.MAX_UPLOAD_MB) || 10240) * 1024 * 1024
+);
+
+function uniqueFilePath(user: UserInfo, project: string, targetDir: string, name: string, overwrite: boolean): string {
+  const first = projectChild(user, project, path.join(targetDir, name));
+  if (overwrite || !fs.existsSync(first)) return first;
+  const ext = path.extname(name);
+  const stem = ext ? name.slice(0, -ext.length) : name;
+  for (let i = 1; i < 1000; i++) {
+    const candidate = projectChild(user, project, path.join(targetDir, `${stem}(${i})${ext}`));
+    if (!fs.existsSync(candidate)) return candidate;
+  }
+  return projectChild(user, project, path.join(targetDir, `${Date.now()}-${name}`));
+}
+
+export async function uploadStream(req: Request, res: Response) {
+  req.setTimeout(0);
+  res.setTimeout(0);
+
+  const project = projectDirectory(req.user, req.query.projectPath);
+  const targetDir = req.query.dir
+    ? projectChild(req.user, project, requiredString(req.query.dir, "dir"))
+    : project;
+  if (!fs.existsSync(targetDir) || !fs.statSync(targetDir).isDirectory()) {
+    throw new HttpError(404, "Target directory not found");
+  }
+
+  const name = safeName(req.query.filename, "filename").slice(0, 200);
+  if (name === "." || name === ".." || name === ".git") {
+    throw new HttpError(400, "Invalid filename");
+  }
+  const overwrite = req.query.overwrite === "1" || req.query.overwrite === "true";
+
+  const contentLengthHeader = Number(req.headers["content-length"] || 0);
+  if (Number.isFinite(contentLengthHeader) && contentLengthHeader > maxStreamUploadBytes) {
+    throw new HttpError(413, `File exceeds maximum allowed upload size (${Math.round(maxStreamUploadBytes / (1024 * 1024))} MB)`);
+  }
+
+  const tmpName = `.uploading-${Date.now()}-${randomBytes(6).toString("hex")}.part`;
+  const tmpPath = projectChild(req.user, project, path.join(targetDir, tmpName));
+  const cleanup = () => {
+    try {
+      if (fs.existsSync(tmpPath)) fs.unlinkSync(tmpPath);
+    } catch {
+      // ignore cleanup error
+    }
+  };
+
+  let written = 0;
+  let tooLarge = false;
+  const limiter = new Transform({
+    transform(chunk, _enc, cb) {
+      written += chunk.length;
+      if (written > maxStreamUploadBytes) {
+        tooLarge = true;
+        cb(new HttpError(413, `File exceeds maximum allowed upload size (${Math.round(maxStreamUploadBytes / (1024 * 1024))} MB)`));
+        return;
+      }
+      cb(null, chunk);
+    },
+  });
+
+  const writer = fs.createWriteStream(tmpPath, { flags: "wx", mode: 0o600 });
+  const onAborted = () => {
+    limiter.destroy();
+    writer.destroy();
+    cleanup();
+  };
+  req.once("aborted", onAborted);
+
+  try {
+    await pipeline(req, limiter, writer);
+    req.off("aborted", onAborted);
+    if (req.destroyed && !req.complete) {
+      cleanup();
+      return;
+    }
+    const finalPath = uniqueFilePath(req.user, project, targetDir, name, overwrite);
+    fs.renameSync(tmpPath, finalPath);
+    const finalName = path.basename(finalPath);
+    res.json({
+      file: {
+        name: finalName,
+        path: finalPath,
+        relativePath: path.relative(project, finalPath),
+        size: written,
+        url: rawUrl(finalPath),
+      },
+    });
+  } catch (err) {
+    req.off("aborted", onAborted);
+    cleanup();
+    if (tooLarge) {
+      throw new HttpError(413, `File exceeds maximum allowed upload size (${Math.round(maxStreamUploadBytes / (1024 * 1024))} MB)`);
+    }
+    if (res.headersSent || req.aborted) return;
+    throw err;
   }
 }
 

@@ -1,8 +1,10 @@
-import React, { useEffect, useState } from "react";
+import React, { useEffect, useRef, useState } from "react";
 import {
   Activity,
   ArrowLeft,
+  CheckCircle2,
   Clock,
+  Download,
   File,
   FileCode2,
   Folder,
@@ -15,6 +17,7 @@ import {
   Square,
   Terminal,
   Trash2,
+  Upload,
   X,
 } from "lucide-react";
 import { api, withAuthUrl } from "../api";
@@ -107,6 +110,33 @@ interface TermHistoryItem {
   result: TerminalExecResult;
 }
 
+interface ActiveUploadState {
+  filename: string;
+  index: number;
+  totalFiles: number;
+  loaded: number;
+  total: number;
+  percent: number;
+  speedBps: number;
+}
+
+function formatBytes(bytes: number): string {
+  if (!Number.isFinite(bytes) || bytes < 0) return "0 B";
+  if (bytes < 1024) return `${bytes} B`;
+  if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`;
+  if (bytes < 1024 * 1024 * 1024) return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+  return `${(bytes / (1024 * 1024 * 1024)).toFixed(2)} GB`;
+}
+
+function formatEta(remainingBytes: number, speedBps: number): string {
+  if (!Number.isFinite(speedBps) || speedBps <= 1024 || remainingBytes <= 0) return "";
+  const sec = Math.ceil(remainingBytes / speedBps);
+  if (sec < 60) return `剩余 ~${sec}s`;
+  const min = Math.floor(sec / 60);
+  const rem = sec % 60;
+  return `剩余 ~${min}m${rem > 0 ? `${rem}s` : ""}`;
+}
+
 export function InspectorPane({
   userRole,
   projectPath,
@@ -146,6 +176,11 @@ export function InspectorPane({
   const [loadingTree, setLoadingTree] = useState(false);
   const [previewFile, setPreviewFile] = useState<FileContentResponse | null>(null);
   const [loadingPreview, setLoadingPreview] = useState(false);
+  const [uploadState, setUploadState] = useState<ActiveUploadState | null>(null);
+  const [uploadNotice, setUploadNotice] = useState<{ ok: boolean; text: string } | null>(null);
+  const [fileDragOver, setFileDragOver] = useState(false);
+  const fileUploadInputRef = useRef<HTMLInputElement>(null);
+  const uploadAbortRef = useRef<(() => void) | null>(null);
 
   // Admin Terminal state
   const [termCmd, setTermCmd] = useState("");
@@ -274,6 +309,71 @@ export function InspectorPane({
     const parent = currentDir.split("/").slice(0, -1).join("/") || projectPath;
     setCurrentDir(parent.length < projectPath.length ? projectPath : parent);
     setPreviewFile(null);
+  };
+
+  const handleStreamUploads = async (files: FileList | File[]) => {
+    const list = Array.from(files);
+    if (!list.length || !projectPath || uploadState) return;
+    setUploadNotice(null);
+    const targetDir = currentDir || projectPath;
+    let uploadedCount = 0;
+    let lastUploadedName = "";
+    let lastUploadedSize = 0;
+
+    for (let i = 0; i < list.length; i++) {
+      const f = list[i];
+      setUploadState({
+        filename: f.name,
+        index: i + 1,
+        totalFiles: list.length,
+        loaded: 0,
+        total: f.size || 1,
+        percent: 0,
+        speedBps: 0,
+      });
+
+      const handle = api.uploadFileStream(projectPath, targetDir, f, (p) => {
+        setUploadState((prev) =>
+          prev
+            ? {
+                ...prev,
+                loaded: p.loaded,
+                total: p.total,
+                percent: p.percent,
+                speedBps: p.speedBps,
+              }
+            : prev
+        );
+      });
+      uploadAbortRef.current = handle.abort;
+
+      try {
+        const res = await handle.promise;
+        uploadedCount += 1;
+        lastUploadedName = res.file.name;
+        lastUploadedSize = res.file.size;
+      } catch (err) {
+        uploadAbortRef.current = null;
+        setUploadState(null);
+        setUploadNotice({
+          ok: false,
+          text: err instanceof Error ? err.message : "上传失败",
+        });
+        if (uploadedCount > 0) await loadTree(targetDir);
+        return;
+      }
+    }
+
+    uploadAbortRef.current = null;
+    setUploadState(null);
+    await loadTree(targetDir);
+    setUploadNotice({
+      ok: true,
+      text:
+        uploadedCount === 1
+          ? `已上传 ${lastUploadedName} (${formatBytes(lastUploadedSize)})`
+          : `已成功上传 ${uploadedCount} 个文件到当前目录`,
+    });
   };
 
   const tabs: Array<{ id: InspectorTab; label: string; shortLabel: string; badge?: number; icon: any }> = [
@@ -420,9 +520,45 @@ export function InspectorPane({
         </div>
       )}
 
-      {/* Tab 1: Remote File Explorer & Preview */}
+      {/* Tab 1: Remote File Explorer & Streaming Large-File Upload */}
       {tab === "files" && (
-        <div className="flex-1 flex flex-col min-h-0">
+        <div
+          className="flex-1 flex flex-col min-h-0 relative"
+          onDragOver={(e) => {
+            if (previewFile) return;
+            e.preventDefault();
+            setFileDragOver(true);
+          }}
+          onDragLeave={() => setFileDragOver(false)}
+          onDrop={(e) => {
+            e.preventDefault();
+            setFileDragOver(false);
+            if (!previewFile && e.dataTransfer?.files?.length) {
+              void handleStreamUploads(e.dataTransfer.files);
+            }
+          }}
+        >
+          {fileDragOver && (
+            <div className="absolute inset-2 z-20 rounded-2xl border-2 border-dashed border-blue-400 bg-blue-500/15 backdrop-blur-xs flex items-center justify-center pointer-events-none">
+              <div className="text-[13.5px] font-medium text-blue-300 px-4 text-center">
+                松手即流式上传大文件 / 模型权重到当前目录
+              </div>
+            </div>
+          )}
+
+          <input
+            ref={fileUploadInputRef}
+            type="file"
+            multiple
+            className="hidden"
+            onChange={(e) => {
+              if (e.target.files?.length) {
+                void handleStreamUploads(e.target.files);
+                e.target.value = "";
+              }
+            }}
+          />
+
           <div
             className="px-3 py-2 flex items-center justify-between gap-2 text-[11.5px]"
             style={{
@@ -456,16 +592,100 @@ export function InspectorPane({
             </div>
 
             {!previewFile && (
-              <button
-                type="button"
-                onClick={() => loadTree(currentDir)}
-                className="p-1 rounded hover:bg-white/10 cursor-pointer shrink-0"
-                title="刷新目录"
-              >
-                <RefreshCw className={`w-3.5 h-3.5 ${loadingTree ? "animate-spin" : ""}`} />
-              </button>
+              <div className="flex items-center gap-1 shrink-0">
+                <button
+                  type="button"
+                  disabled={Boolean(uploadState)}
+                  onClick={() => fileUploadInputRef.current?.click()}
+                  title="流式上传大文件 / 模型权重到当前目录（支持数 GB）"
+                  className="inline-flex items-center gap-1 rounded-lg px-2.5 py-1 text-[11.5px] font-medium bg-blue-600 hover:bg-blue-500 text-white transition-colors cursor-pointer disabled:opacity-45"
+                >
+                  <Upload className="w-3.5 h-3.5" />
+                  <span>上传</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => loadTree(currentDir)}
+                  className="p-1.5 rounded-lg hover:bg-white/10 cursor-pointer shrink-0"
+                  title="刷新目录"
+                >
+                  <RefreshCw className={`w-3.5 h-3.5 ${loadingTree ? "animate-spin" : ""}`} />
+                </button>
+              </div>
             )}
           </div>
+
+          {/* Live Streaming Upload Progress Card */}
+          {uploadState && (
+            <div
+              className="mx-2.5 mt-2.5 rounded-xl p-3 space-y-2 shrink-0"
+              style={{
+                backgroundColor: "rgba(59, 130, 246, 0.1)",
+                border: "1px solid rgba(59, 130, 246, 0.32)",
+              }}
+            >
+              <div className="flex items-center justify-between gap-2 text-[12px]">
+                <div className="flex items-center gap-1.5 min-w-0">
+                  <Loader2 className="w-3.5 h-3.5 animate-spin text-blue-400 shrink-0" />
+                  <span className="font-medium truncate" style={{ color: "var(--text-primary)" }}>
+                    {uploadState.totalFiles > 1
+                      ? `[${uploadState.index}/${uploadState.totalFiles}] `
+                      : ""}
+                    {uploadState.filename}
+                  </span>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => uploadAbortRef.current?.()}
+                  className="inline-flex items-center gap-0.5 rounded-md px-2 py-0.5 text-[11px] bg-red-500/15 hover:bg-red-500/25 text-red-400 cursor-pointer shrink-0"
+                >
+                  <X className="w-3 h-3" />
+                  <span>取消</span>
+                </button>
+              </div>
+
+              <div className="w-full h-2 rounded-full overflow-hidden bg-slate-500/25">
+                <div
+                  className="h-full rounded-full bg-blue-500 transition-[width] duration-150"
+                  style={{ width: `${uploadState.percent}%` }}
+                />
+              </div>
+
+              <div className="flex items-center justify-between gap-2 text-[11px] font-mono" style={{ color: "var(--text-secondary)" }}>
+                <span>
+                  {formatBytes(uploadState.loaded)} / {formatBytes(uploadState.total)} ({uploadState.percent}%)
+                </span>
+                <span>
+                  {uploadState.speedBps > 0 ? `${formatBytes(uploadState.speedBps)}/s` : "准备中"}
+                  {uploadState.speedBps > 0 && uploadState.total > uploadState.loaded
+                    ? ` · ${formatEta(uploadState.total - uploadState.loaded, uploadState.speedBps)}`
+                    : ""}
+                </span>
+              </div>
+            </div>
+          )}
+
+          {uploadNotice && !uploadState && (
+            <div
+              className={`mx-2.5 mt-2.5 rounded-xl px-3 py-2 text-[12px] flex items-center justify-between gap-2 shrink-0 ${
+                uploadNotice.ok
+                  ? "bg-emerald-500/12 border border-emerald-500/30 text-emerald-400"
+                  : "bg-red-500/12 border border-red-500/30 text-red-400"
+              }`}
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                {uploadNotice.ok && <CheckCircle2 className="w-3.5 h-3.5 shrink-0" />}
+                <span className="truncate">{uploadNotice.text}</span>
+              </span>
+              <button
+                type="button"
+                onClick={() => setUploadNotice(null)}
+                className="p-0.5 rounded hover:bg-white/10 cursor-pointer shrink-0"
+              >
+                <X className="w-3.5 h-3.5" />
+              </button>
+            </div>
+          )}
 
           <div className="flex-1 overflow-y-auto">
             {loadingPreview ? (
@@ -490,16 +710,15 @@ export function InspectorPane({
                     className="w-full flex-1 border-0 bg-white"
                   />
                 ) : previewFile.isBinary ? (
-                  <div className="p-6 text-center text-[12.5px]" style={{ color: "var(--text-secondary)" }}>
-                    <p>二进制文件（{(previewFile.size / 1024).toFixed(1)} KB）</p>
+                  <div className="p-6 text-center text-[13px] space-y-3" style={{ color: "var(--text-secondary)" }}>
+                    <p>二进制 / 权重文件（{formatBytes(previewFile.size)}）</p>
                     {previewFile.url && (
                       <a
-                        href={withAuthUrl(previewFile.url)}
-                        target="_blank"
-                        rel="noreferrer"
-                        className="inline-block mt-3 rounded-lg px-3 py-1.5 bg-blue-600 text-white text-[12px]"
+                        href={withAuthUrl(`${previewFile.url}&download=1`)}
+                        className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-[13px] font-medium"
                       >
-                        下载 / 新窗口打开
+                        <Download className="w-4 h-4" />
+                        <span>下载到本地</span>
                       </a>
                     )}
                   </div>
@@ -513,8 +732,11 @@ export function InspectorPane({
                 )}
               </div>
             ) : entries.length === 0 ? (
-              <div className="p-8 text-center text-[12px]" style={{ color: "var(--text-muted)" }}>
-                {loadingTree ? "加载中..." : "空目录"}
+              <div className="p-8 text-center text-[12.5px] space-y-2" style={{ color: "var(--text-muted)" }}>
+                <div>{loadingTree ? "加载中..." : "空目录"}</div>
+                {!loadingTree && (
+                  <div className="text-[11.5px]">点右上角「上传」或直接拖拽文件 / 模型权重到这里</div>
+                )}
               </div>
             ) : (
               <div className="p-2 space-y-0.5">
@@ -537,7 +759,7 @@ export function InspectorPane({
                       <span className="truncate flex-1">{e.name}</span>
                       {e.type === "file" && (
                         <span className="text-[10.5px] font-mono shrink-0" style={{ color: "var(--text-muted)" }}>
-                          {e.size > 1024 ? `${(e.size / 1024).toFixed(1)}K` : `${e.size}B`}
+                          {formatBytes(e.size)}
                         </span>
                       )}
                     </button>

@@ -180,6 +180,63 @@ export const api = {
   fileContent: (absPath: string) =>
     request<FileContentResponse>(`/api/files/content?path=${encodeURIComponent(absPath)}`),
 
+  uploadFileStream: (
+    projectPath: string,
+    dir: string | undefined,
+    file: File,
+    onProgress?: (info: { loaded: number; total: number; percent: number; speedBps: number }) => void
+  ): {
+    promise: Promise<{ file: { name: string; path: string; relativePath: string; size: number; url: string } }>;
+    abort: () => void;
+  } => {
+    const params = new URLSearchParams({ projectPath, filename: file.name || "upload.bin" });
+    if (dir && dir !== projectPath) params.set("dir", dir);
+    const url = `/api/files/upload-stream?${params.toString()}`;
+    const xhr = new XMLHttpRequest();
+    const startedAt = Date.now();
+
+    const promise = new Promise<{
+      file: { name: string; path: string; relativePath: string; size: number; url: string };
+    }>((resolve, reject) => {
+      xhr.open("POST", url, true);
+      xhr.withCredentials = true;
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      const token = getStoredToken();
+      if (token) xhr.setRequestHeader("Authorization", `Bearer ${token}`);
+
+      xhr.upload.onprogress = (ev) => {
+        const total = ev.lengthComputable && ev.total > 0 ? ev.total : file.size || 1;
+        const loaded = Math.min(ev.loaded, total);
+        const elapsedSec = Math.max((Date.now() - startedAt) / 1000, 0.2);
+        onProgress?.({
+          loaded,
+          total,
+          percent: Math.min(100, Math.round((loaded / total) * 100)),
+          speedBps: loaded / elapsedSec,
+        });
+      };
+
+      xhr.onload = () => {
+        let parsed: any = {};
+        try {
+          parsed = JSON.parse(xhr.responseText || "{}");
+        } catch {
+          // ignore
+        }
+        if (xhr.status >= 200 && xhr.status < 300) {
+          resolve(parsed);
+        } else {
+          reject(new Error(parsed?.error || `上传失败 (${xhr.status})`));
+        }
+      };
+      xhr.onerror = () => reject(new Error("网络中断，上传失败"));
+      xhr.onabort = () => reject(new Error("已取消上传"));
+      xhr.send(file);
+    });
+
+    return { promise, abort: () => xhr.abort() };
+  },
+
   gitStatus: (projectPath: string) =>
     request<GitStatusResponse>(`/api/git/status?projectPath=${encodeURIComponent(projectPath)}`),
 
