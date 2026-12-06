@@ -1,8 +1,10 @@
-# Research Studio
+# Personal AI Studio
 
 **A self-hosted, mobile-first AI Research & Coding Workbench for Antigravity (`agy`), OpenAI Codex (`codex`), and Claude Code (`claude`) — with native iOS/Desktop PWA push notifications, scheduled patrols, and a cross-engine Personal Assistant.**
 
-[中文文档 (README.zh-CN.md)](./README.zh-CN.md)
+> **简体中文简介**：自托管、手机端体验接近原生 App 的三引擎 AI 科研与开发工作台——统一接入 `agy` / `codex` / `claude` CLI 订阅，支持**免装第三方 App 的 iPhone 锁屏原生推送**、**后台定时巡检**、**跨引擎共享个人事务助理**、**实验室多人隔离**，内置 4 套 Agent Skills，**无需服务器/VPS，3 分钟一键部署**。
+>
+> 📖 **[点击阅读完整中文文档 (README.zh-CN.md)](./README.zh-CN.md)** · English below
 
 ---
 

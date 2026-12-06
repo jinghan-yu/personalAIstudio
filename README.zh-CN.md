@@ -1,8 +1,8 @@
-# Research Studio
+# Personal AI Studio（个人 AI 科研与事务工作台）
 
 **自托管、手机端体验接近原生 App 的三引擎 AI 科研与开发工作台**——统一接入 **Antigravity (`agy`)**、**OpenAI Codex (`codex`)** 与 **Claude Code (`claude`)**，内置 **免装第三方 App 的 iOS 16.4+ 原生 PWA 锁屏推送**、**后台定时巡检**、以及 **跨引擎共享的个人事务助理**。
 
-[English README](./README.md)
+🌐 **[English README](./README.md)** · **简体中文**
 
 ---
 
