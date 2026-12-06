@@ -5,6 +5,7 @@ import { ImageLightbox } from "./components/ImageLightbox";
 import { InspectorPane, type InspectorTab } from "./components/InspectorPane";
 import { LoginScreen } from "./components/LoginScreen";
 import { NotifyModal } from "./components/NotifyModal";
+import { PdfLightbox } from "./components/PdfLightbox";
 import { QuotaModal } from "./components/QuotaModal";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadPatrolModal } from "./components/ThreadPatrolModal";
@@ -100,11 +101,22 @@ export function App() {
     downloadUrl: string;
     name: string;
   } | null>(null);
+  const [lightboxPdf, setLightboxPdf] = useState<{
+    url: string;
+    downloadUrl: string;
+    name: string;
+  } | null>(null);
   const [downloadBusyName, setDownloadBusyName] = useState<string | null>(null);
   const [pendingShareFile, setPendingShareFile] = useState<File | null>(null);
 
   const handlePreviewImage = useCallback((url: string, name: string, downloadUrl: string) => {
+    setLightboxPdf(null);
     setLightboxImage({ url, name, downloadUrl });
+  }, []);
+
+  const handlePreviewPdf = useCallback((url: string, name: string, downloadUrl: string) => {
+    setLightboxImage(null);
+    setLightboxPdf({ url, name, downloadUrl });
   }, []);
 
   const handleDownloadFile = useCallback((downloadUrl: string, name: string) => {
@@ -879,6 +891,7 @@ export function App() {
           }
           onOpenWorkspaceFile={handleOpenWorkspaceFile}
           onPreviewImage={handlePreviewImage}
+          onPreviewPdf={handlePreviewPdf}
           onDownloadFile={handleDownloadFile}
         />
       </main>
@@ -906,6 +919,7 @@ export function App() {
             onJumpToThread={handleSelectThread}
             onStopRun={handleStopSpecificRun}
             onPreviewImage={handlePreviewImage}
+            onPreviewPdf={handlePreviewPdf}
             onDownloadFile={handleDownloadFile}
             onClose={() => setInspectorOpen(false)}
           />
@@ -951,6 +965,7 @@ export function App() {
             }}
             onStopRun={handleStopSpecificRun}
             onPreviewImage={handlePreviewImage}
+            onPreviewPdf={handlePreviewPdf}
             onDownloadFile={handleDownloadFile}
             onClose={() => setInspectorOpen(false)}
           />
@@ -963,6 +978,16 @@ export function App() {
           downloadUrl={lightboxImage.downloadUrl}
           name={lightboxImage.name}
           onClose={() => setLightboxImage(null)}
+          onNeedTapShare={(file) => setPendingShareFile(file)}
+        />
+      )}
+
+      {lightboxPdf && (
+        <PdfLightbox
+          url={lightboxPdf.url}
+          downloadUrl={lightboxPdf.downloadUrl}
+          name={lightboxPdf.name}
+          onClose={() => setLightboxPdf(null)}
           onNeedTapShare={(file) => setPendingShareFile(file)}
         />
       )}

@@ -12,10 +12,12 @@ interface MarkdownViewProps {
   projectPath?: string;
   onOpenWorkspaceFile?: (absPath: string, isDir: boolean) => void;
   onPreviewImage?: (url: string, name: string, downloadUrl: string) => void;
+  onPreviewPdf?: (url: string, name: string, downloadUrl: string) => void;
   onDownloadFile?: (downloadUrl: string, name: string) => void;
 }
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
+const PDF_EXT_RE = /\.pdf$/i;
 const DOWNLOAD_EXT_RE =
   /\.(zip|tar|gz|tgz|bz2|xz|7z|rar|pt|pth|safetensors|ckpt|onnx|bin|npy|npz|parquet|xlsx|xls|docx|doc|pptx|ppt|mp4|mov|webm|mp3|wav)$/i;
 
@@ -151,6 +153,7 @@ export const MarkdownView = React.memo(function MarkdownView({
   projectPath,
   onOpenWorkspaceFile,
   onPreviewImage,
+  onPreviewPdf,
   onDownloadFile,
 }: MarkdownViewProps) {
   return (
@@ -210,6 +213,7 @@ export const MarkdownView = React.memo(function MarkdownView({
                 `/api/files/raw?path=${encodeURIComponent(localTarget.absPath)}&download=1`
               );
               const isImage = !isDir && IMAGE_EXT_RE.test(localTarget.filename);
+              const isPdf = !isDir && PDF_EXT_RE.test(localTarget.filename);
               const isDownloadable = !isDir && DOWNLOAD_EXT_RE.test(localTarget.filename);
 
               if (isImage && onPreviewImage) {
@@ -224,6 +228,23 @@ export const MarkdownView = React.memo(function MarkdownView({
                     className="inline [overflow-wrap:anywhere] cursor-pointer"
                   >
                     <ImageIcon className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
+                    <span>{children}</span>
+                  </a>
+                );
+              }
+
+              if (isPdf && onPreviewPdf) {
+                return (
+                  <a
+                    href="#preview-pdf"
+                    title={`全屏多页阅读 PDF ${localTarget.absPath}`}
+                    onClick={(e) => {
+                      e.preventDefault();
+                      onPreviewPdf(rawUrl, localTarget.filename, downloadUrl);
+                    }}
+                    className="inline [overflow-wrap:anywhere] cursor-pointer"
+                  >
+                    <FileText className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
                     <span>{children}</span>
                   </a>
                 );

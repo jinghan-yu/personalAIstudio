@@ -70,6 +70,7 @@ interface ChatCanvasProps {
   onRemoveAttachment: (path: string) => void;
   onOpenWorkspaceFile?: (absPath: string, isDir: boolean) => void;
   onPreviewImage?: (url: string, name: string, downloadUrl: string) => void;
+  onPreviewPdf?: (url: string, name: string, downloadUrl: string) => void;
   onDownloadFile?: (downloadUrl: string, name: string) => void;
 }
 
@@ -285,6 +286,7 @@ export function ChatCanvas({
   onRemoveAttachment,
   onOpenWorkspaceFile,
   onPreviewImage,
+  onPreviewPdf,
   onDownloadFile,
 }: ChatCanvasProps) {
   const [input, setInput] = useState("");
@@ -803,6 +805,27 @@ export function ChatCanvas({
                                 className="max-h-[140px] object-cover"
                               />
                             </button>
+                          ) : att.mimeType === "application/pdf" || /\.pdf$/i.test(att.name) ? (
+                            <button
+                              key={att.path}
+                              type="button"
+                              onClick={() => {
+                                const raw = withAuthUrl(att.url);
+                                const dl = withAuthUrl(
+                                  att.url.includes("?") ? `${att.url}&download=1` : `${att.url}?download=1`
+                                );
+                                onPreviewPdf?.(raw, att.name, dl);
+                              }}
+                              className="inline-flex items-center gap-1.5 rounded-lg px-2.5 py-1 text-[12px] hover:bg-white/10 transition-colors cursor-pointer"
+                              style={{
+                                backgroundColor: "var(--bg-surface-2)",
+                                border: "1px solid var(--border-subtle)",
+                                color: "var(--text-primary)",
+                              }}
+                            >
+                              <FileText className="w-3.5 h-3.5 text-red-400" />
+                              <span className="truncate max-w-[180px]">{att.name}</span>
+                            </button>
                           ) : (
                             <span
                               key={att.path}
@@ -936,6 +959,7 @@ export function ChatCanvas({
                       projectPath={selectedProjectPath}
                       onOpenWorkspaceFile={onOpenWorkspaceFile}
                       onPreviewImage={onPreviewImage}
+                      onPreviewPdf={onPreviewPdf}
                       onDownloadFile={onDownloadFile}
                     />
                   ) : running ? (

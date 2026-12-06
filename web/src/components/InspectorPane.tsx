@@ -57,6 +57,7 @@ interface InspectorPaneProps {
   onJumpToThread: (threadId: string) => void;
   onStopRun: (runId: string) => void;
   onPreviewImage?: (url: string, name: string, downloadUrl: string) => void;
+  onPreviewPdf?: (url: string, name: string, downloadUrl: string) => void;
   onDownloadFile?: (downloadUrl: string, name: string) => void;
   onClose: () => void;
 }
@@ -160,6 +161,7 @@ export function InspectorPane({
   onJumpToThread,
   onStopRun,
   onPreviewImage,
+  onPreviewPdf,
   onDownloadFile,
   onClose,
 }: InspectorPaneProps) {
@@ -287,6 +289,12 @@ export function InspectorPane({
     if (entry.type === "dir") {
       setPreviewFile(null);
       setCurrentDir(entry.path);
+      return;
+    }
+    if (/\.pdf$/i.test(entry.name) && onPreviewPdf) {
+      const rawUrl = withAuthUrl(`/api/files/raw?path=${encodeURIComponent(entry.path)}`);
+      const dlUrl = withAuthUrl(`/api/files/raw?path=${encodeURIComponent(entry.path)}&download=1`);
+      onPreviewPdf(rawUrl, entry.name, dlUrl);
       return;
     }
     setLoadingPreview(true);
@@ -783,11 +791,46 @@ export function InspectorPane({
                     />
                   </div>
                 ) : previewFile.isBinary && previewFile.mimeType === "application/pdf" && previewFile.url ? (
-                  <iframe
-                    src={withAuthUrl(previewFile.url)}
-                    title={previewFile.name}
-                    className="w-full flex-1 border-0 bg-white"
-                  />
+                  <div className="p-6 text-center text-[13px] space-y-3" style={{ color: "var(--text-secondary)" }}>
+                    <p className="font-mono text-[12.5px] break-all" style={{ color: "var(--text-primary)" }}>
+                      {previewFile.name}
+                    </p>
+                    <p>PDF 文档（{formatBytes(previewFile.size)}）</p>
+                    <div className="flex items-center justify-center gap-2">
+                      <button
+                        type="button"
+                        onClick={() => {
+                          if (!previewFile.url) return;
+                          onPreviewPdf?.(
+                            withAuthUrl(previewFile.url),
+                            previewFile.name,
+                            withAuthUrl(`${previewFile.url}&download=1`)
+                          );
+                        }}
+                        className="inline-flex items-center gap-1.5 rounded-xl px-4 py-2 bg-blue-600 hover:bg-blue-500 text-white text-[13px] font-medium cursor-pointer"
+                      >
+                        <span>全屏多页阅读</span>
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() =>
+                          onDownloadFile?.(
+                            withAuthUrl(`${previewFile.url}&download=1`),
+                            previewFile.name
+                          )
+                        }
+                        className="inline-flex items-center gap-1.5 rounded-xl px-3.5 py-2 text-[13px] font-medium cursor-pointer"
+                        style={{
+                          backgroundColor: "var(--bg-surface-2)",
+                          border: "1px solid var(--border-subtle)",
+                          color: "var(--text-primary)",
+                        }}
+                      >
+                        <Download className="w-4 h-4" />
+                        <span>下载</span>
+                      </button>
+                    </div>
+                  </div>
                 ) : previewFile.isBinary ? (
                   <div className="p-6 text-center text-[13px] space-y-3" style={{ color: "var(--text-secondary)" }}>
                     <p>二进制 / 权重文件（{formatBytes(previewFile.size)}）</p>
