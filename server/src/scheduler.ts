@@ -218,6 +218,9 @@ export async function executeSchedule(task: ScheduleTask): Promise<ScheduleRunRe
 
     // AI Patrol mode: run one clean turn into the bound thread (or dedicated patrol thread)
     const engine: EngineId = task.engine && isEngine(task.engine) ? task.engine : "agy";
+    if (engine === "claude") {
+      throw new Error("为避免消费级订阅触发自动化风控，定时巡检不支持使用 Claude，请改用 AGY 或 Codex");
+    }
     const prompt = (task.prompt || "").trim();
     if (!prompt) throw new Error("AI 巡检提示词为空");
 
@@ -361,6 +364,9 @@ export function createScheduleHandler(req: Request, res: Response) {
     if (!command || command.includes("\0")) throw new HttpError(400, "请输入要定时执行的命令");
   } else {
     engine = isEngine(b.engine) ? b.engine : "agy";
+    if (engine === "claude") {
+      throw new HttpError(400, "为避免消费级订阅触发自动化风控，定时巡检暂不支持使用 Claude，请改用 AGY 或 Codex");
+    }
     model = typeof b.model === "string" && b.model.trim() ? b.model.trim() : undefined;
     prompt = typeof b.prompt === "string" ? b.prompt.trim() : "";
     if (!prompt || prompt.includes("\0")) throw new HttpError(400, "请输入 AI 巡检提示词");
@@ -479,6 +485,10 @@ export function internalCreatePatrol(
   model?: string
 ): ScheduleTask {
   const thread = ownedThread(owner, threadId);
+  const resolvedEngine = engine || thread.engine;
+  if (resolvedEngine === "claude") {
+    throw new HttpError(400, "为避免消费级订阅触发自动化风控，定时巡检暂不支持使用 Claude，请改用 AGY 或 Codex");
+  }
   const clamped = Math.max(5, Math.min(1440, Math.round(intervalMinutes || 30)));
   const nowIso = new Date().toISOString();
   // Replace existing AI patrol bound to the same thread + name to avoid duplicates
@@ -557,7 +567,12 @@ export function updateScheduleHandler(req: Request, res: Response) {
     task.command = b.command.trim();
   }
   if (task.kind === "ai") {
-    if (isEngine(b.engine)) task.engine = b.engine;
+    if (isEngine(b.engine)) {
+      if (b.engine === "claude") {
+        throw new HttpError(400, "为避免消费级订阅触发自动化风控，定时巡检暂不支持使用 Claude，请改用 AGY 或 Codex");
+      }
+      task.engine = b.engine;
+    }
     if (typeof b.model === "string") task.model = b.model.trim() || undefined;
     if (typeof b.prompt === "string" && b.prompt.trim()) task.prompt = b.prompt.trim();
   }

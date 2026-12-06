@@ -5,7 +5,7 @@ import { homedir } from "node:os";
 import path from "node:path";
 import { createInterface } from "node:readline";
 import { Response } from "express";
-import { cliEnv, executableDirs, internalTokenFor, keychainPassword, port } from "./config";
+import { allowFriendClaude, cliEnv, executableDirs, internalTokenFor, keychainPassword, port } from "./config";
 import { notifyRunFinished } from "./extras";
 import { buildAssistantContextBlock, getAssistantThreadId } from "./assistant";
 import { adoptAgySchedule } from "./scheduler";
@@ -38,6 +38,7 @@ interface Run {
 const runs = new Map<string, Run>();
 const active = new Map<string, Run>();
 const claudeQueue: Run[] = [];
+const CLAUDE_COOLDOWN_MS = 3000;
 let claudeBusy = false;
 
 export function executableExists(engine: EngineId) {
@@ -198,6 +199,9 @@ export function startRun(
   user: UserInfo, thread: Thread, engine: EngineId, content: string, mode: Mode, attachments?: Attachment[],
   model?: string, effort?: string,
 ) {
+  if (engine === "claude" && user.role !== "admin" && !allowFriendClaude) {
+    throw new HttpError(403, "Claude 个人订阅仅限管理员本人使用（防多人共享风控），请改用 AGY 或 Codex");
+  }
   if (active.has(thread.id)) throw new HttpError(409, "Thread already has an active run");
   const queued = engine === "claude" && (claudeBusy || claudeQueue.length > 0);
   const timestamp = new Date().toISOString();
@@ -247,8 +251,15 @@ function drainClaude() {
   const run = claudeQueue.shift()!;
   claudeBusy = true;
   void execute(run).finally(() => {
-    claudeBusy = false;
-    drainClaude();
+    if (claudeQueue.length > 0) {
+      const timer = setTimeout(() => {
+        claudeBusy = false;
+        drainClaude();
+      }, CLAUDE_COOLDOWN_MS);
+      timer.unref();
+    } else {
+      claudeBusy = false;
+    }
   });
 }
 

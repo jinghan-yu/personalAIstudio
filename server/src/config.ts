@@ -17,6 +17,9 @@ export const vapidSubject =
   (publicBaseUrl.startsWith("https://") ? publicBaseUrl : "mailto:admin@example.com");
 export const corsOrigin = process.env.CORS_ORIGIN;
 export const keychainPassword = process.env.MACOS_KEYCHAIN_PASSWORD;
+// Protect consumer Claude Pro/Max OAuth subscriptions from multi-user sharing bans (admin-only by default)
+export const allowFriendClaude =
+  process.env.ALLOW_FRIEND_CLAUDE === "1" || process.env.ALLOW_FRIEND_CLAUDE === "true";
 
 export interface TerminalShortcut {
   label: string;

@@ -493,6 +493,9 @@ export function updateAssistantConfig(username: string, patch: Record<string, un
   }
   if (patch.engine !== undefined) {
     if (!isEngine(patch.engine)) throw new HttpError(400, "无效的 AI 引擎");
+    if (patch.engine === "claude") {
+      throw new HttpError(400, "为避免消费级订阅触发自动化风控，个人助理定时简报暂不支持使用 Claude，请改用 AGY 或 Codex");
+    }
     cfg.engine = patch.engine;
   }
   if (patch.model !== undefined) {
@@ -615,7 +618,9 @@ export async function triggerAssistantTurn(
   // If the assistant thread is currently busy with a live chat, skip spawning a conflicting run
   if (getActive(thread.id)) return { triggered: false, reason: "busy", threadId: thread.id };
 
-  const engine: EngineId = isEngine(cfg.engine) ? cfg.engine : "agy";
+  const configured: EngineId = isEngine(cfg.engine) ? cfg.engine : "agy";
+  // Never fire unattended cron assistant briefings via consumer Claude subscription
+  const engine: EngineId = configured === "claude" ? "agy" : configured;
   const res = startRun(
     user,
     thread,
@@ -623,7 +628,7 @@ export async function triggerAssistantTurn(
     prompt,
     "auto",
     undefined,
-    cfg.model,
+    engine === configured ? cfg.model : undefined,
     engine === "codex" ? cfg.effort : undefined
   );
   return { triggered: true, kind, threadId: thread.id, runId: res.runId };

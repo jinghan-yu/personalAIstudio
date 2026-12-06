@@ -3,7 +3,7 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { homedir } from "node:os";
 import path from "node:path";
 import { Request, Response } from "express";
-import { cliEnv, keychainPassword } from "./config";
+import { allowFriendClaude, cliEnv, keychainPassword } from "./config";
 import { executableExists } from "./runners";
 import { EngineId } from "./types";
 
@@ -282,7 +282,9 @@ function loadClaudeMeta(): EngineMeta {
   if (!loggedIn && existsSync(claudeJson)) {
     try {
       const parsed = JSON.parse(readFileSync(claudeJson, "utf8")) as any;
-      if (parsed?.oauthAccount) loggedIn = true;
+      if (parsed?.oauthAccount && typeof parsed.oauthAccount === "object" && Object.keys(parsed.oauthAccount).length > 0) {
+        loggedIn = true;
+      }
     } catch {
       // ignore
     }
@@ -306,11 +308,31 @@ function loadClaudeMeta(): EngineMeta {
   };
 }
 
+function metaForUser(req: Request, data: EnginesMetaResponse): EnginesMetaResponse {
+  if (req.user?.role === "admin" || allowFriendClaude) return data;
+  return {
+    ...data,
+    engines: {
+      ...data.engines,
+      claude: {
+        available: false,
+        defaultModel: "default",
+        models: [],
+        quota: {
+          status: "unavailable",
+          note: "Claude 个人订阅仅限管理员本人使用（防多人共享风控）",
+          buckets: [],
+        },
+      },
+    },
+  };
+}
+
 export async function getEnginesMetaHandler(req: Request, res: Response) {
   const force = req.query.refresh === "1" || req.query.refresh === "true";
   const now = Date.now();
   if (!force && cachedMeta && now - cachedMeta.ts < CACHE_TTL_MS) {
-    res.json(cachedMeta.data);
+    res.json(metaForUser(req, cachedMeta.data));
     return;
   }
 
@@ -323,5 +345,5 @@ export async function getEnginesMetaHandler(req: Request, res: Response) {
     engines: { agy, codex, claude },
   };
   cachedMeta = { ts: now, data };
-  res.json(data);
+  res.json(metaForUser(req, data));
 }
