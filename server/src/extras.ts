@@ -10,6 +10,7 @@ import { hasWebPushSubscriptions, sendWebPushToUser } from "./webpush";
 export interface UserPrefs {
   barkUrl?: string;
   notifyOnDone?: boolean;
+  followedProjects?: string[];
 }
 
 const prefsFile = path.join(dataDir, "prefs.json");
@@ -57,10 +58,20 @@ export function updatePrefsHandler(req: Request, res: Response) {
   const body = req.body ?? {};
   const all = readAllPrefs();
   const prev = all[req.user.username] ?? {};
+  const followedProjects: string[] | undefined = Array.isArray(body.followedProjects)
+    ? Array.from(
+        new Set<string>(
+          body.followedProjects
+            .filter((item: unknown): item is string => typeof item === "string" && item.trim().length > 0)
+            .map((item: string) => item.trim())
+        )
+      ).slice(0, 200)
+    : prev.followedProjects;
   const next: UserPrefs = {
     barkUrl: body.barkUrl !== undefined ? normalizeBarkUrl(body.barkUrl) : prev.barkUrl,
     notifyOnDone:
       typeof body.notifyOnDone === "boolean" ? body.notifyOnDone : Boolean(prev.notifyOnDone),
+    ...(followedProjects !== undefined ? { followedProjects } : {}),
   };
   all[req.user.username] = next;
   writeAllPrefs(all);

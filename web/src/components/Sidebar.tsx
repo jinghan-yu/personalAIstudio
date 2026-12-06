@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   CalendarDays,
@@ -14,10 +14,12 @@ import {
   Plus,
   Search,
   Sparkles,
+  Star,
   Sun,
   Trash2,
   X,
 } from "lucide-react";
+import { api } from "../api";
 import type { EngineId, HealthInfo, ProjectInfo, ThreadSummary, UserInfo } from "../types";
 import { EngineIcon } from "./EngineBadge";
 
@@ -76,14 +78,117 @@ export function Sidebar({
   const [projErr, setProjErr] = useState<string | null>(null);
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [showOtherProjects, setShowOtherProjects] = useState(false);
+  const pendingFollowNameRef = useRef<string | null>(null);
 
-  // Order non-root project folders first, then roots
+  const followStorageKey = `rs_followed_projects_${user.username}`;
+  const [followedPaths, setFollowedPaths] = useState<string[]>(() => {
+    try {
+      const raw = localStorage.getItem(followStorageKey);
+      if (!raw) return [];
+      const parsed = JSON.parse(raw);
+      return Array.isArray(parsed) ? parsed.filter((x): x is string => typeof x === "string") : [];
+    } catch {
+      return [];
+    }
+  });
+
+  // Sync followed projects across devices from server prefs
+  useEffect(() => {
+    let alive = true;
+    api
+      .getPrefs()
+      .then((res) => {
+        if (!alive) return;
+        const remote = res.prefs?.followedProjects;
+        if (Array.isArray(remote)) {
+          setFollowedPaths(remote);
+          try {
+            localStorage.setItem(followStorageKey, JSON.stringify(remote));
+          } catch {
+            // ignore
+          }
+        }
+      })
+      .catch(() => {
+        // fallback to localStorage silently
+      });
+    return () => {
+      alive = false;
+    };
+  }, [followStorageKey]);
+
+  const followedSet = useMemo(() => new Set(followedPaths), [followedPaths]);
+
+  const persistFollowed = (next: string[]) => {
+    setFollowedPaths(next);
+    try {
+      localStorage.setItem(followStorageKey, JSON.stringify(next));
+    } catch {
+      // ignore
+    }
+    void api.updatePrefs({ followedProjects: next }).catch(() => {
+      // ignore if backend does not support followedProjects yet
+    });
+  };
+
+  const toggleFollowProject = (e: React.MouseEvent, projPath: string) => {
+    e.stopPropagation();
+    const exists = followedSet.has(projPath);
+    const next = exists
+      ? followedPaths.filter((p) => p !== projPath)
+      : [...followedPaths, projPath];
+    persistFollowed(next);
+  };
+
+  // Auto-follow a project folder newly created from the sidebar
+  useEffect(() => {
+    const targetName = pendingFollowNameRef.current;
+    if (!targetName) return;
+    const matched = projects.find((p) => p.name === targetName);
+    if (matched) {
+      pendingFollowNameRef.current = null;
+      if (!followedSet.has(matched.path)) {
+        persistFollowed([...followedPaths, matched.path]);
+      }
+    }
+  }, [projects, followedSet, followedPaths]);
+
+  // Count total (unfiltered) threads per project so we know which projects have conversations
+  const totalThreadsByProject = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const t of threads) {
+      map.set(t.projectPath, (map.get(t.projectPath) || 0) + 1);
+    }
+    return map;
+  }, [threads]);
+
+  // Detect duplicate project folder names across multiple roots (e.g. research/mahjong vs wmz_workspace/mahjong)
+  const duplicateNames = useMemo(() => {
+    const counts = new Map<string, number>();
+    for (const p of projects) {
+      if (p.isRoot) continue;
+      counts.set(p.name, (counts.get(p.name) || 0) + 1);
+    }
+    const dups = new Set<string>();
+    for (const [k, v] of counts.entries()) {
+      if (v > 1) dups.add(k);
+    }
+    return dups;
+  }, [projects]);
+
+  const rootLabelOf = (proj: ProjectInfo) => proj.root.split("/").filter(Boolean).pop() || "";
+
+  // Order starred projects first, then non-root project folders, then roots
   const orderedProjects = useMemo(() => {
     return [...projects].sort((a, b) => {
+      const aStar = followedSet.has(a.path);
+      const bStar = followedSet.has(b.path);
+      if (aStar !== bStar) return aStar ? -1 : 1;
       if (a.isRoot !== b.isRoot) return a.isRoot ? 1 : -1;
       return a.name.localeCompare(b.name);
     });
-  }, [projects]);
+  }, [projects, followedSet]);
 
   const filteredThreads = useMemo(() => {
     const q = search.trim().toLowerCase();
@@ -107,16 +212,41 @@ export function Sidebar({
     return map;
   }, [filteredThreads]);
 
+  // Visible projects: only projects with conversations OR explicitly followed (or matching active search)
+  const { visibleProjects, hiddenProjects } = useMemo(() => {
+    const q = search.trim().toLowerCase();
+    if (q) {
+      const matched = orderedProjects.filter((proj) => {
+        const hasMatchedThreads = (threadsByProject.get(proj.path)?.length || 0) > 0;
+        const nameMatch =
+          proj.name.toLowerCase().includes(q) || proj.path.toLowerCase().includes(q);
+        return hasMatchedThreads || nameMatch;
+      });
+      return { visibleProjects: matched, hiddenProjects: [] as ProjectInfo[] };
+    }
+    const visible: ProjectInfo[] = [];
+    const hidden: ProjectInfo[] = [];
+    for (const proj of orderedProjects) {
+      const hasThreads = (totalThreadsByProject.get(proj.path) || 0) > 0;
+      const isFollowed = followedSet.has(proj.path);
+      if (hasThreads || isFollowed) visible.push(proj);
+      else hidden.push(proj);
+    }
+    return { visibleProjects: visible, hiddenProjects: hidden };
+  }, [orderedProjects, threadsByProject, totalThreadsByProject, followedSet, search]);
+
   const handleCreateProject = async (e: React.FormEvent) => {
     e.preventDefault();
     const name = newProjName.trim();
     if (!name) return;
     setProjErr(null);
+    pendingFollowNameRef.current = name;
     try {
       await onCreateProject(name);
       setNewProjName("");
       setCreatingProj(false);
     } catch (err) {
+      pendingFollowNameRef.current = null;
       setProjErr(err instanceof Error ? err.message : "创建失败");
     }
   };
@@ -301,16 +431,27 @@ export function Sidebar({
         className="flex-1 overflow-y-auto px-2 py-2 space-y-2.5"
         style={{ borderTop: "1px solid var(--border-subtle)" }}
       >
-        {orderedProjects.map((proj) => {
+        {visibleProjects.length === 0 && (
+          <div className="px-3 py-4 text-center text-[12px] space-y-1" style={{ color: "var(--text-muted)" }}>
+            <div>{search.trim() ? "没有匹配的项目或对话" : "暂无有对话或已关注的项目"}</div>
+            {!search.trim() && hiddenProjects.length > 0 && (
+              <div className="text-[11px]">点上方「+ 新对话」或在下方关注常用项目</div>
+            )}
+          </div>
+        )}
+
+        {visibleProjects.map((proj) => {
           const projThreads = threadsByProject.get(proj.path) || [];
           const isSelectedProj = proj.path === selectedProjectPath;
           const isCollapsed = Boolean(collapsedProjects[proj.path]) && !search.trim();
+          const isFollowed = followedSet.has(proj.path);
+          const showRootTag = !proj.isRoot && duplicateNames.has(proj.name);
 
           return (
             <div key={proj.path} className="space-y-0.5">
               {/* Project Group Header */}
               <div
-                className="group flex items-center gap-1.5 rounded-xl lg:rounded-lg px-2.5 lg:px-2 py-2 lg:py-1.5 transition-colors"
+                className="group flex items-center gap-1 rounded-xl lg:rounded-lg px-2 lg:px-1.5 py-2 lg:py-1.5 transition-colors"
                 style={{
                   backgroundColor: isSelectedProj ? "var(--bg-surface-2)" : "transparent",
                 }}
@@ -331,7 +472,7 @@ export function Sidebar({
                 <button
                   type="button"
                   onClick={() => onSelectProject(proj.path)}
-                  className="flex items-center gap-2 lg:gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+                  className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
                 >
                   {proj.isGit ? (
                     <FolderGit2 className="w-4 h-4 lg:w-3.5 lg:h-3.5 shrink-0 text-blue-400" />
@@ -346,11 +487,34 @@ export function Sidebar({
                   >
                     {proj.isRoot ? `${proj.name} (根目录)` : proj.name}
                   </span>
+                  {showRootTag && (
+                    <span
+                      className="text-[10px] rounded px-1 py-0.2 truncate max-w-[64px] shrink-0"
+                      style={{
+                        backgroundColor: "var(--bg-surface)",
+                        color: "var(--text-muted)",
+                      }}
+                    >
+                      {rootLabelOf(proj)}
+                    </span>
+                  )}
                   {projThreads.length > 0 && (
                     <span className="text-[11.5px] lg:text-[10.5px] font-mono shrink-0" style={{ color: "var(--text-muted)" }}>
                       {projThreads.length}
                     </span>
                   )}
+                </button>
+
+                <button
+                  type="button"
+                  title={isFollowed ? "取消关注项目" : "关注项目（无对话也常驻列表）"}
+                  onClick={(e) => toggleFollowProject(e, proj.path)}
+                  className={`p-1.5 lg:p-1 rounded-lg lg:rounded-md hover:bg-white/10 transition-all cursor-pointer shrink-0 ${
+                    isFollowed ? "opacity-100" : "opacity-60 lg:opacity-0 lg:group-hover:opacity-100"
+                  }`}
+                  style={{ color: isFollowed ? "#f59e0b" : "var(--text-muted)" }}
+                >
+                  <Star className={`w-3.5 h-3.5 ${isFollowed ? "fill-amber-400 text-amber-400" : ""}`} />
                 </button>
 
                 <button
@@ -470,6 +634,94 @@ export function Sidebar({
             </div>
           );
         })}
+
+        {/* Collapsible bucket for empty / unfollowed workspace folders */}
+        {!search.trim() && hiddenProjects.length > 0 && (
+          <div className="pt-2 mt-2" style={{ borderTop: "1px dashed var(--border-subtle)" }}>
+            <button
+              type="button"
+              onClick={() => setShowOtherProjects((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 rounded-xl lg:rounded-lg px-2.5 py-2 lg:py-1.5 text-[12.5px] lg:text-[11.5px] hover:bg-white/6 transition-colors cursor-pointer"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <span className="inline-flex items-center gap-1.5 truncate">
+                {showOtherProjects ? (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>其他未关注项目</span>
+              </span>
+              <span className="font-mono text-[11px] shrink-0">{hiddenProjects.length}</span>
+            </button>
+
+            {showOtherProjects && (
+              <div className="mt-1 space-y-0.5 pl-1">
+                {hiddenProjects.map((proj) => {
+                  const showRootTag = !proj.isRoot && (duplicateNames.has(proj.name) || user.roots.length > 1);
+                  return (
+                    <div
+                      key={proj.path}
+                      className="flex items-center gap-1 rounded-xl lg:rounded-lg px-2 py-1.5 hover:bg-white/6 transition-colors"
+                    >
+                      <button
+                        type="button"
+                        onClick={() => onSelectProject(proj.path)}
+                        className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
+                      >
+                        {proj.isGit ? (
+                          <FolderGit2 className="w-3.5 h-3.5 shrink-0 text-blue-400/75" />
+                        ) : (
+                          <Folder className="w-3.5 h-3.5 shrink-0 opacity-60" />
+                        )}
+                        <span
+                          className="text-[13px] lg:text-[12px] truncate"
+                          style={{ color: "var(--text-secondary)" }}
+                        >
+                          {proj.isRoot ? `${proj.name} (根目录)` : proj.name}
+                        </span>
+                        {showRootTag && (
+                          <span
+                            className="text-[10px] rounded px-1 py-0.2 truncate max-w-[70px] shrink-0"
+                            style={{
+                              backgroundColor: "var(--bg-surface-2)",
+                              color: "var(--text-muted)",
+                            }}
+                          >
+                            {rootLabelOf(proj)}
+                          </span>
+                        )}
+                      </button>
+
+                      <button
+                        type="button"
+                        title="关注此项目（显示到左侧主列表）"
+                        onClick={(e) => toggleFollowProject(e, proj.path)}
+                        className="p-1.5 lg:p-1 rounded-lg hover:bg-amber-500/15 hover:text-amber-400 transition-colors cursor-pointer shrink-0"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <Star className="w-3.5 h-3.5" />
+                      </button>
+
+                      <button
+                        type="button"
+                        title={`在 ${proj.name} 中新建对话`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onNewThread(proj.path);
+                        }}
+                        className="p-1.5 lg:p-1 rounded-lg hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <Plus className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        )}
       </div>
 
       {/* Footer */}

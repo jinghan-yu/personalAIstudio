@@ -152,6 +152,7 @@ export interface TerminalExecResult {
 export interface UserPrefs {
   barkUrl?: string;
   notifyOnDone?: boolean;
+  followedProjects?: string[];
 }
 
 export interface EngineModelOption {
