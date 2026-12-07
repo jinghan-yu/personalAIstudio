@@ -1,5 +1,5 @@
-import React, { useState } from "react";
-import ReactMarkdown from "react-markdown";
+import React, { createContext, useContext, useMemo, useState } from "react";
+import ReactMarkdown, { type Components } from "react-markdown";
 import remarkGfm from "remark-gfm";
 import remarkMath from "remark-math";
 import rehypeKatex from "rehype-katex";
@@ -7,13 +7,114 @@ import rehypeHighlight from "rehype-highlight";
 import { Check, Copy, Download, FileText, Folder, Image as ImageIcon } from "lucide-react";
 import { withAuthUrl } from "../api";
 
-interface MarkdownViewProps {
-  content: string;
+interface MarkdownActions {
   projectPath?: string;
   onOpenWorkspaceFile?: (absPath: string, isDir: boolean) => void;
   onPreviewImage?: (url: string, name: string, downloadUrl: string) => void;
   onPreviewPdf?: (url: string, name: string, downloadUrl: string) => void;
   onDownloadFile?: (downloadUrl: string, name: string) => void;
+}
+
+interface MarkdownViewProps extends MarkdownActions {
+  content: string;
+}
+
+const MarkdownActionsContext = createContext<MarkdownActions>({});
+
+// Hoisted module-level plugin & component tables so ReactMarkdown NEVER unmounts/remounts
+// <table>, <pre>, <img>, or <a> DOM nodes during streaming updates.
+const REMARK_PLUGINS = [remarkGfm, remarkMath];
+const REHYPE_PLUGINS: any[] = [rehypeKatex, [rehypeHighlight, { ignoreMissing: true }]];
+const REF_DEF_RE = /^\s*\[[^\]]+\]:\s+\S/m;
+const FENCE_OPEN_RE = /^\s*(`{3,}|~{3,})/;
+const LIST_ITEM_RE = /^\s*(?:\d+[.)]|[-*+])\s/;
+const LIST_CONT_RE = /^(?:\s{2,}|\t|\s*(?:\d+[.)]|[-*+])\s)/;
+
+function splitMarkdownBlocks(content: string): string[] {
+  if (!content || content.length < 900 || REF_DEF_RE.test(content)) {
+    return [content];
+  }
+
+  const lines = content.split("\n");
+  const blocks: string[] = [];
+  let cur: string[] = [];
+  let fenceChar = "";
+  let fenceLen = 0;
+  let inMath = false;
+  let curIsList = false;
+
+  const flush = () => {
+    if (cur.length === 0) return;
+    const text = cur.join("\n").trim();
+    if (text) blocks.push(text);
+    cur = [];
+    curIsList = false;
+  };
+
+  for (let i = 0; i < lines.length; i++) {
+    const line = lines[i];
+    const trimmed = line.trim();
+
+    if (fenceLen > 0) {
+      cur.push(line);
+      const closeMatch = new RegExp(`^\\s*${fenceChar}{${fenceLen},}\\s*$`);
+      if (closeMatch.test(line)) {
+        fenceChar = "";
+        fenceLen = 0;
+      }
+      continue;
+    }
+
+    if (inMath) {
+      cur.push(line);
+      if (trimmed === "$$" || trimmed.endsWith("$$")) {
+        inMath = false;
+      }
+      continue;
+    }
+
+    const fenceMatch = FENCE_OPEN_RE.exec(line);
+    if (fenceMatch) {
+      fenceChar = fenceMatch[1][0];
+      fenceLen = fenceMatch[1].length;
+      cur.push(line);
+      continue;
+    }
+
+    if (trimmed.startsWith("$$")) {
+      cur.push(line);
+      if (trimmed === "$$" || !trimmed.endsWith("$$") || trimmed.length === 2) {
+        inMath = true;
+      }
+      continue;
+    }
+
+    if (trimmed === "") {
+      if (cur.length === 0) continue;
+      // Peek next non-empty line to avoid breaking loose ordered/unordered lists
+      let nextNonEmpty = "";
+      for (let j = i + 1; j < lines.length; j++) {
+        if (lines[j].trim() !== "") {
+          nextNonEmpty = lines[j];
+          break;
+        }
+      }
+      if (curIsList && nextNonEmpty && LIST_CONT_RE.test(nextNonEmpty)) {
+        cur.push(line);
+      } else {
+        flush();
+      }
+      continue;
+    }
+
+    if (cur.length === 0 && LIST_ITEM_RE.test(line)) {
+      curIsList = true;
+    }
+    cur.push(line);
+  }
+
+  flush();
+  return blocks.length > 0 ? blocks : [content];
 }
 
 const IMAGE_EXT_RE = /\.(png|jpe?g|gif|webp|avif|svg)$/i;
@@ -141,12 +242,171 @@ function CodeBlock({ className, children }: { className?: string; children?: Rea
           <span>{copied ? "已复制" : "复制"}</span>
         </button>
       </div>
-      <pre className="m-0 max-w-full overflow-x-auto overscroll-x-contain touch-pan-x p-3.5 text-[12.5px] leading-[1.6] font-mono">
+      <pre className="m-0 max-w-full overflow-x-auto overscroll-x-contain [touch-action:pan-x_pan-y] p-3.5 text-[12.5px] leading-[1.6] font-mono">
         <code className={className}>{children}</code>
       </pre>
     </div>
   );
 }
+
+function MarkdownTable({ children }: { children?: React.ReactNode }) {
+  return (
+    <div className="rs-table-wrap my-3 w-full max-w-full overflow-x-auto overscroll-x-contain [touch-action:pan-x_pan-y]">
+      <table>{children}</table>
+    </div>
+  );
+}
+
+function MarkdownImg({ src, alt }: { src?: string; alt?: string }) {
+  const { projectPath, onPreviewImage } = useContext(MarkdownActionsContext);
+  const localImg = resolveWorkspaceHref(src, projectPath);
+  const rawUrl = localImg
+    ? withAuthUrl(`/api/files/raw?path=${encodeURIComponent(localImg.absPath)}`)
+    : src || "";
+  const downloadUrl = localImg
+    ? withAuthUrl(`/api/files/raw?path=${encodeURIComponent(localImg.absPath)}&download=1`)
+    : rawUrl;
+  const label = alt || localImg?.filename || "image";
+  return (
+    <img
+      src={rawUrl}
+      alt={label}
+      loading="lazy"
+      onClick={() => {
+        if (rawUrl && onPreviewImage) onPreviewImage(rawUrl, localImg?.filename || label, downloadUrl);
+      }}
+      className="my-2 max-w-full max-h-[360px] rounded-xl border object-contain cursor-zoom-in"
+      style={{ borderColor: "var(--border-subtle)" }}
+    />
+  );
+}
+
+function MarkdownPre({ children }: { children?: React.ReactNode }) {
+  const child = React.Children.only(children) as React.ReactElement<{
+    className?: string;
+    children?: React.ReactNode;
+  }>;
+  if (child && child.props) {
+    return <CodeBlock className={child.props.className}>{child.props.children}</CodeBlock>;
+  }
+  return <pre>{children}</pre>;
+}
+
+function MarkdownLink({ href, children }: { href?: string; children?: React.ReactNode }) {
+  const { projectPath, onOpenWorkspaceFile, onPreviewImage, onPreviewPdf, onDownloadFile } =
+    useContext(MarkdownActionsContext);
+  const localTarget = resolveWorkspaceHref(href, projectPath);
+  if (localTarget) {
+    const labelIsDir = extractText(children).trim().endsWith("/");
+    const isDir = localTarget.isDir || labelIsDir;
+    const rawUrl = withAuthUrl(`/api/files/raw?path=${encodeURIComponent(localTarget.absPath)}`);
+    const downloadUrl = withAuthUrl(
+      `/api/files/raw?path=${encodeURIComponent(localTarget.absPath)}&download=1`
+    );
+    const isImage = !isDir && IMAGE_EXT_RE.test(localTarget.filename);
+    const isPdf = !isDir && PDF_EXT_RE.test(localTarget.filename);
+    const isDownloadable = !isDir && DOWNLOAD_EXT_RE.test(localTarget.filename);
+
+    if (isImage && onPreviewImage) {
+      return (
+        <a
+          href="#preview-image"
+          title={`预览图片 ${localTarget.absPath}`}
+          onClick={(e) => {
+            e.preventDefault();
+            onPreviewImage(rawUrl, localTarget.filename, downloadUrl);
+          }}
+          className="inline [overflow-wrap:anywhere] cursor-pointer"
+        >
+          <ImageIcon className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
+          <span>{children}</span>
+        </a>
+      );
+    }
+
+    if (isPdf && onPreviewPdf) {
+      return (
+        <a
+          href="#preview-pdf"
+          title={`全屏多页阅读 PDF ${localTarget.absPath}`}
+          onClick={(e) => {
+            e.preventDefault();
+            onPreviewPdf(rawUrl, localTarget.filename, downloadUrl);
+          }}
+          className="inline [overflow-wrap:anywhere] cursor-pointer"
+        >
+          <FileText className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
+          <span>{children}</span>
+        </a>
+      );
+    }
+
+    if (isDownloadable || (!isDir && !onOpenWorkspaceFile)) {
+      return (
+        <a
+          href={downloadUrl}
+          download={localTarget.filename}
+          title={`点击下载 ${localTarget.absPath}`}
+          onClick={(e) => {
+            if (onDownloadFile) {
+              e.preventDefault();
+              onDownloadFile(downloadUrl, localTarget.filename);
+            }
+          }}
+          className="inline [overflow-wrap:anywhere] cursor-pointer"
+        >
+          <Download className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
+          <span>{children}</span>
+        </a>
+      );
+    }
+
+    return (
+      <a
+        href={isDir ? "#" : downloadUrl}
+        title={`在右侧文件面板打开 ${localTarget.absPath}`}
+        onClick={(e) => {
+          e.preventDefault();
+          onOpenWorkspaceFile?.(localTarget.absPath, isDir);
+        }}
+        className="inline [overflow-wrap:anywhere] cursor-pointer"
+      >
+        {isDir ? (
+          <Folder className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
+        ) : (
+          <FileText className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
+        )}
+        <span>{children}</span>
+      </a>
+    );
+  }
+
+  return (
+    <a href={href} target="_blank" rel="noreferrer">
+      {children}
+    </a>
+  );
+}
+
+const MARKDOWN_COMPONENTS: Components = {
+  table: MarkdownTable as any,
+  img: MarkdownImg as any,
+  pre: MarkdownPre as any,
+  a: MarkdownLink as any,
+};
+
+const MarkdownBlock = React.memo(function MarkdownBlock({ block }: { block: string }) {
+  return (
+    <ReactMarkdown
+      remarkPlugins={REMARK_PLUGINS}
+      rehypePlugins={REHYPE_PLUGINS}
+      urlTransform={safeUrlTransform}
+      components={MARKDOWN_COMPONENTS}
+    >
+      {block}
+    </ReactMarkdown>
+  );
+});
 
 export const MarkdownView = React.memo(function MarkdownView({
   content,
@@ -156,150 +416,26 @@ export const MarkdownView = React.memo(function MarkdownView({
   onPreviewPdf,
   onDownloadFile,
 }: MarkdownViewProps) {
+  const actions = useMemo<MarkdownActions>(
+    () => ({
+      projectPath,
+      onOpenWorkspaceFile,
+      onPreviewImage,
+      onPreviewPdf,
+      onDownloadFile,
+    }),
+    [projectPath, onOpenWorkspaceFile, onPreviewImage, onPreviewPdf, onDownloadFile]
+  );
+
+  const blocks = useMemo(() => splitMarkdownBlocks(content), [content]);
+
   return (
-    <div className="rs-prose w-full max-w-full min-w-0">
-      <ReactMarkdown
-        remarkPlugins={[remarkGfm, remarkMath]}
-        rehypePlugins={[rehypeKatex, [rehypeHighlight, { ignoreMissing: true }]]}
-        urlTransform={safeUrlTransform}
-        components={{
-          table({ children }) {
-            return (
-              <div className="my-3 w-full max-w-full overflow-x-auto overscroll-x-contain touch-pan-x">
-                <table>{children}</table>
-              </div>
-            );
-          },
-          img({ src, alt }) {
-            const localImg = resolveWorkspaceHref(src, projectPath);
-            const rawUrl = localImg
-              ? withAuthUrl(`/api/files/raw?path=${encodeURIComponent(localImg.absPath)}`)
-              : src || "";
-            const downloadUrl = localImg
-              ? withAuthUrl(`/api/files/raw?path=${encodeURIComponent(localImg.absPath)}&download=1`)
-              : rawUrl;
-            const label = alt || localImg?.filename || "image";
-            return (
-              <img
-                src={rawUrl}
-                alt={label}
-                onClick={() => {
-                  if (rawUrl && onPreviewImage) onPreviewImage(rawUrl, localImg?.filename || label, downloadUrl);
-                }}
-                className="my-2 max-w-full max-h-[360px] rounded-xl border object-contain cursor-zoom-in"
-                style={{ borderColor: "var(--border-subtle)" }}
-              />
-            );
-          },
-          pre({ children }) {
-            const child = React.Children.only(children) as React.ReactElement<{
-              className?: string;
-              children?: React.ReactNode;
-            }>;
-            if (child && child.props) {
-              return <CodeBlock className={child.props.className}>{child.props.children}</CodeBlock>;
-            }
-            return <pre>{children}</pre>;
-          },
-          a({ href, children }) {
-            const localTarget = resolveWorkspaceHref(href, projectPath);
-            if (localTarget) {
-              const labelIsDir = extractText(children).trim().endsWith("/");
-              const isDir = localTarget.isDir || labelIsDir;
-              const rawUrl = withAuthUrl(
-                `/api/files/raw?path=${encodeURIComponent(localTarget.absPath)}`
-              );
-              const downloadUrl = withAuthUrl(
-                `/api/files/raw?path=${encodeURIComponent(localTarget.absPath)}&download=1`
-              );
-              const isImage = !isDir && IMAGE_EXT_RE.test(localTarget.filename);
-              const isPdf = !isDir && PDF_EXT_RE.test(localTarget.filename);
-              const isDownloadable = !isDir && DOWNLOAD_EXT_RE.test(localTarget.filename);
-
-              if (isImage && onPreviewImage) {
-                return (
-                  <a
-                    href="#preview-image"
-                    title={`预览图片 ${localTarget.absPath}`}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      onPreviewImage(rawUrl, localTarget.filename, downloadUrl);
-                    }}
-                    className="inline [overflow-wrap:anywhere] cursor-pointer"
-                  >
-                    <ImageIcon className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
-                    <span>{children}</span>
-                  </a>
-                );
-              }
-
-              if (isPdf && onPreviewPdf) {
-                return (
-                  <a
-                    href="#preview-pdf"
-                    title={`全屏多页阅读 PDF ${localTarget.absPath}`}
-                    onClick={(e) => {
-                      e.preventDefault();
-                      onPreviewPdf(rawUrl, localTarget.filename, downloadUrl);
-                    }}
-                    className="inline [overflow-wrap:anywhere] cursor-pointer"
-                  >
-                    <FileText className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
-                    <span>{children}</span>
-                  </a>
-                );
-              }
-
-              if (isDownloadable || (!isDir && !onOpenWorkspaceFile)) {
-                return (
-                  <a
-                    href={downloadUrl}
-                    download={localTarget.filename}
-                    title={`点击下载 ${localTarget.absPath}`}
-                    onClick={(e) => {
-                      if (onDownloadFile) {
-                        e.preventDefault();
-                        onDownloadFile(downloadUrl, localTarget.filename);
-                      }
-                    }}
-                    className="inline [overflow-wrap:anywhere] cursor-pointer"
-                  >
-                    <Download className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
-                    <span>{children}</span>
-                  </a>
-                );
-              }
-
-              return (
-                <a
-                  href={isDir ? "#" : downloadUrl}
-                  title={`在右侧文件面板打开 ${localTarget.absPath}`}
-                  onClick={(e) => {
-                    e.preventDefault();
-                    onOpenWorkspaceFile?.(localTarget.absPath, isDir);
-                  }}
-                  className="inline [overflow-wrap:anywhere] cursor-pointer"
-                >
-                  {isDir ? (
-                    <Folder className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
-                  ) : (
-                    <FileText className="w-3.5 h-3.5 inline mr-1 align-[-2px]" />
-                  )}
-                  <span>{children}</span>
-                </a>
-              );
-            }
-
-            return (
-              <a href={href} target="_blank" rel="noreferrer">
-                {children}
-              </a>
-            );
-          },
-        }}
-      >
-        {content}
-      </ReactMarkdown>
-    </div>
+    <MarkdownActionsContext.Provider value={actions}>
+      <div className="rs-prose w-full max-w-full min-w-0">
+        {blocks.map((block, i) => (
+          <MarkdownBlock key={i} block={block} />
+        ))}
+      </div>
+    </MarkdownActionsContext.Provider>
   );
 });

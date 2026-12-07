@@ -395,11 +395,16 @@ class Parser {
 
   private tool(tool: ToolEvent) {
     this.progressed = true;
+    const bounded: ToolEvent = {
+      ...tool,
+      input: trimToolText(tool.input, 2400),
+      output: trimToolText(tool.output, 4000),
+    };
     const tools = this.run.assistant.tools ??= [];
-    const index = tools.findIndex(entry => entry.id === tool.id);
-    if (index === -1) tools.push(tool);
-    else tools[index] = { ...tools[index], ...tool };
-    emit(this.run, { type: "tool_event", tool: index === -1 ? tool : tools[index] });
+    const index = tools.findIndex(entry => entry.id === bounded.id);
+    if (index === -1) tools.push(bounded);
+    else tools[index] = { ...tools[index], ...bounded };
+    emit(this.run, { type: "tool_event", tool: index === -1 ? bounded : tools[index] });
   }
 
   private usage(values: MessageUsage) {
@@ -692,6 +697,13 @@ function persistClaudeRateLimit(info: JsonObject, writtenAt?: unknown) {
 function asText(value: unknown): string | undefined {
   if (typeof value === "string") return value;
   if (value !== undefined && value !== null) return JSON.stringify(value);
+}
+function trimToolText(text: string | undefined, maxLen: number): string | undefined {
+  if (!text || text.length <= maxLen) return text;
+  const head = Math.floor(maxLen * 0.45);
+  const tail = maxLen - head;
+  const omitted = text.length - head - tail;
+  return `${text.slice(0, head)}\n... [已省略 ${omitted} 字符] ...\n${text.slice(-tail)}`;
 }
 function tokenUsage(usage?: JsonObject): MessageUsage {
   return {

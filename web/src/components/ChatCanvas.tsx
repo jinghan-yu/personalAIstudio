@@ -552,6 +552,7 @@ export function ChatCanvas({
   const [copiedMsgId, setCopiedMsgId] = useState<string | null>(null);
   const [projectPickerOpen, setProjectPickerOpen] = useState(false);
   const [projectQuery, setProjectQuery] = useState("");
+  const [visibleCount, setVisibleCount] = useState(24);
 
   const scrollRef = useRef<HTMLDivElement>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
@@ -702,6 +703,7 @@ export function ChatCanvas({
       lastThreadIdRef.current = currentId;
       lastMessageCountRef.current = messages.length;
       userScrolledUpRef.current = false;
+      setVisibleCount(24);
       if (messages.length > 0) {
         const snap = () => {
           if (scrollRef.current) {
@@ -805,6 +807,24 @@ export function ChatCanvas({
     } catch {
       // ignore
     }
+  }, []);
+
+  const hiddenCount = Math.max(0, messages.length - visibleCount);
+  const visibleMessages = useMemo(
+    () => (hiddenCount > 0 ? messages.slice(hiddenCount) : messages),
+    [messages, hiddenCount]
+  );
+
+  const handleLoadEarlier = useCallback(() => {
+    const el = scrollRef.current;
+    const prevHeight = el?.scrollHeight || 0;
+    const prevTop = el?.scrollTop || 0;
+    setVisibleCount((c) => c + 30);
+    window.requestAnimationFrame(() => {
+      if (scrollRef.current) {
+        scrollRef.current.scrollTop = prevTop + (scrollRef.current.scrollHeight - prevHeight);
+      }
+    });
   }, []);
 
   const meta = ENGINE_META[selectedEngine];
@@ -1051,34 +1071,54 @@ export function ChatCanvas({
             </div>
             )
           ) : (
-            messages.map((msg, msgIdx) => {
-              const isLatestUserTurn =
-                msg.role === "user" && msgIdx >= messages.length - 2 && isStreaming;
-              const canStop =
-                msg.role === "assistant" &&
-                (msg.status === "running" || msg.status === "queued") &&
-                isStreaming;
-              return (
-                <MessageRow
-                  key={msg.id}
-                  msg={msg}
-                  selectedEngine={selectedEngine}
-                  selectedProjectPath={selectedProjectPath}
-                  isLatestUserTurn={isLatestUserTurn}
-                  canStop={canStop}
-                  isCopied={copiedMsgId === msg.id}
-                  onEditMessage={handleEditMessage}
-                  onCopyMessage={handleCopyMessage}
-                  onStop={handleStopStable}
-                  onOpenWorkspaceFile={
-                    onOpenWorkspaceFile ? handleOpenWorkspaceFileStable : undefined
-                  }
-                  onPreviewImage={onPreviewImage}
-                  onPreviewPdf={onPreviewPdf}
-                  onDownloadFile={onDownloadFile}
-                />
-              );
-            })
+            <>
+              {hiddenCount > 0 && (
+                <div className="flex justify-center pt-1 pb-2">
+                  <button
+                    type="button"
+                    onClick={handleLoadEarlier}
+                    className="inline-flex items-center gap-1.5 rounded-full px-4 py-1.5 text-[12px] font-medium hover:bg-white/10 active:scale-95 transition-all cursor-pointer"
+                    style={{
+                      backgroundColor: "var(--bg-surface-2)",
+                      border: "1px solid var(--border-subtle)",
+                      color: "var(--text-secondary)",
+                    }}
+                  >
+                    <span>加载更早的 {Math.min(30, hiddenCount)} 条消息（还有 {hiddenCount} 条）</span>
+                  </button>
+                </div>
+              )}
+              {visibleMessages.map((msg, localIdx) => {
+                const msgIdx = hiddenCount + localIdx;
+                const isLatestUserTurn =
+                  msg.role === "user" && msgIdx >= messages.length - 2 && isStreaming;
+                const isRunningRow =
+                  msg.role === "assistant" &&
+                  (msg.status === "running" || msg.status === "queued");
+                const canStop = isRunningRow && isStreaming;
+                return (
+                  <div key={msg.id} className={isRunningRow ? "min-w-0" : "rs-msg-item min-w-0"}>
+                    <MessageRow
+                      msg={msg}
+                      selectedEngine={selectedEngine}
+                      selectedProjectPath={selectedProjectPath}
+                      isLatestUserTurn={isLatestUserTurn}
+                      canStop={canStop}
+                      isCopied={copiedMsgId === msg.id}
+                      onEditMessage={handleEditMessage}
+                      onCopyMessage={handleCopyMessage}
+                      onStop={handleStopStable}
+                      onOpenWorkspaceFile={
+                        onOpenWorkspaceFile ? handleOpenWorkspaceFileStable : undefined
+                      }
+                      onPreviewImage={onPreviewImage}
+                      onPreviewPdf={onPreviewPdf}
+                      onDownloadFile={onDownloadFile}
+                    />
+                  </div>
+                );
+              })}
+            </>
           )}
         </div>
       </div>

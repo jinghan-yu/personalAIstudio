@@ -425,7 +425,7 @@ export function App() {
             }
             flush();
           } else if (flushTimer === null) {
-            flushTimer = window.setTimeout(flush, 90);
+            flushTimer = window.setTimeout(flush, 120);
           }
         },
         () => {

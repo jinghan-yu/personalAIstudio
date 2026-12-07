@@ -158,21 +158,45 @@
   text-underline-offset: 2px;
   overflow-wrap: anywhere;
 }
+.rs-table-wrap {
+  -webkit-overflow-scrolling: touch;
+  contain: layout style;
+  border-radius: 10px;
+  border: 1px solid var(--border-subtle);
+}
 .rs-prose table {
-  width: 100%;
+  width: max-content;
+  min-width: 100%;
   border-collapse: collapse;
   margin: 0;
   font-size: 13px;
 }
 .rs-prose th,
 .rs-prose td {
-  border: 1px solid var(--border-subtle);
+  border-bottom: 1px solid var(--border-subtle);
+  border-right: 1px solid var(--border-subtle);
   padding: 6px 10px;
   text-align: left;
+  vertical-align: top;
+  max-width: 280px;
+  word-break: normal;
+  overflow-wrap: break-word;
+}
+.rs-prose th:last-child,
+.rs-prose td:last-child {
+  border-right: none;
+}
+.rs-prose tr:last-child td {
+  border-bottom: none;
 }
 .rs-prose th {
   background: var(--bg-surface-2);
   font-weight: 600;
+  white-space: nowrap;
+}
+.rs-msg-item {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 180px;
 }
 .rs-prose :not(pre) > code {
   font-family: "SF Mono", "JetBrains Mono", ui-monospace, Menlo, Monaco, monospace;

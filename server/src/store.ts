@@ -5,6 +5,35 @@ import { dataDir } from "./config";
 import { HttpError, Thread, ThreadSummary } from "./types";
 
 const filename = path.join(dataDir, "threads.json");
+const MAX_STORED_TOOL_INPUT = 2400;
+const MAX_STORED_TOOL_OUTPUT = 4000;
+
+function trimStoredTool(text: string | undefined, maxLen: number): string | undefined {
+  if (!text || text.length <= maxLen) return text;
+  const head = Math.floor(maxLen * 0.45);
+  const tail = maxLen - head;
+  const omitted = text.length - head - tail;
+  return `${text.slice(0, head)}\n... [已省略 ${omitted} 字符] ...\n${text.slice(-tail)}`;
+}
+
+function compactThreadTools(thread: Thread): boolean {
+  let changed = false;
+  for (const msg of thread.messages) {
+    if (!msg.tools?.length) continue;
+    for (const t of msg.tools) {
+      if (t.input && t.input.length > MAX_STORED_TOOL_INPUT) {
+        t.input = trimStoredTool(t.input, MAX_STORED_TOOL_INPUT);
+        changed = true;
+      }
+      if (t.output && t.output.length > MAX_STORED_TOOL_OUTPUT) {
+        t.output = trimStoredTool(t.output, MAX_STORED_TOOL_OUTPUT);
+        changed = true;
+      }
+    }
+  }
+  return changed;
+}
+
 function load(): Thread[] {
   try {
     return JSON.parse(readFileSync(filename, "utf8"));
@@ -13,13 +42,22 @@ function load(): Thread[] {
     throw error;
   }
 }
+let compactedOnBoot = false;
 const threads = new Map(load().map(thread => {
   // In-memory runs cannot survive a daemon restart.
   for (const message of thread.messages) {
     if (message.status === "running" || message.status === "queued") message.status = "aborted";
   }
+  if (compactThreadTools(thread)) compactedOnBoot = true;
   return [thread.id, thread] as const;
 }));
+if (compactedOnBoot) {
+  try {
+    persist(threads);
+  } catch {
+    // ignore boot compaction error
+  }
+}
 
 function persist(next: Map<string, Thread>) {
   const temp = `${filename}.${randomUUID()}.tmp`;
@@ -32,6 +70,7 @@ function persist(next: Map<string, Thread>) {
 }
 
 export function saveThread(thread: Thread) {
+  compactThreadTools(thread);
   const next = new Map(threads).set(thread.id, thread);
   persist(next);
   threads.set(thread.id, structuredClone(thread));
