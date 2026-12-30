@@ -11,6 +11,8 @@ export interface UserPrefs {
   barkUrl?: string;
   notifyOnDone?: boolean;
   followedProjects?: string[];
+  hiddenProjects?: string[];
+  projectAliases?: Record<string, string>;
 }
 
 const prefsFile = path.join(dataDir, "prefs.json");
@@ -28,6 +30,168 @@ function writeAllPrefs(data: Record<string, UserPrefs>) {
   const tmp = `${prefsFile}.tmp`;
   writeFileSync(tmp, JSON.stringify(data, null, 2), { mode: 0o600 });
   renameSync(tmp, prefsFile);
+}
+
+function replacePathPrefix(candidate: string, oldPath: string, newPath: string): string {
+  if (candidate === oldPath) return newPath;
+  const prefix = oldPath.endsWith(path.sep) ? oldPath : oldPath + path.sep;
+  if (candidate.startsWith(prefix)) {
+    return newPath + candidate.slice(oldPath.length);
+  }
+  return candidate;
+}
+
+function isSameOrInsidePath(base: string, candidate: string): boolean {
+  if (candidate === base) return true;
+  const prefix = base.endsWith(path.sep) ? base : base + path.sep;
+  return candidate.startsWith(prefix);
+}
+
+export function setUserProjectAlias(username: string, projectPath: string, alias: string | undefined) {
+  if (!username || !projectPath) return;
+  const all = readAllPrefs();
+  const prev = all[username] ?? {};
+  const nextAliases: Record<string, string> = { ...(prev.projectAliases ?? {}) };
+  const clean = alias?.trim();
+  if (clean) nextAliases[projectPath] = clean;
+  else delete nextAliases[projectPath];
+  all[username] = { ...prev, projectAliases: nextAliases };
+  writeAllPrefs(all);
+}
+
+export function hideUserProject(username: string, projectPath: string) {
+  if (!username || !projectPath) return;
+  const all = readAllPrefs();
+  const prev = all[username] ?? {};
+  const followed = (prev.followedProjects ?? []).filter((p) => !isSameOrInsidePath(projectPath, p));
+  const hidden = Array.from(new Set([...(prev.hiddenProjects ?? []), projectPath])).slice(0, 500);
+  const nextAliases: Record<string, string> = {};
+  for (const [k, v] of Object.entries(prev.projectAliases ?? {})) {
+    if (!isSameOrInsidePath(projectPath, k)) nextAliases[k] = v;
+  }
+  all[username] = {
+    ...prev,
+    followedProjects: followed,
+    hiddenProjects: hidden,
+    projectAliases: nextAliases,
+  };
+  writeAllPrefs(all);
+}
+
+export function unhideUserProject(username: string, projectPath: string, follow = false) {
+  if (!username || !projectPath) return;
+  const all = readAllPrefs();
+  const prev = all[username] ?? {};
+  const prevHidden = prev.hiddenProjects ?? [];
+  const nextHidden = prevHidden.filter((p) => p !== projectPath);
+  const prevFollowed = prev.followedProjects ?? [];
+  const nextFollowed = follow
+    ? Array.from(new Set([...prevFollowed, projectPath])).slice(0, 200)
+    : prevFollowed;
+  if (nextHidden.length === prevHidden.length && nextFollowed.length === prevFollowed.length) return;
+  all[username] = {
+    ...prev,
+    hiddenProjects: nextHidden,
+    followedProjects: nextFollowed,
+  };
+  writeAllPrefs(all);
+}
+
+export function migrateProjectPrefsAllUsers(oldPath: string, newPath: string) {
+  if (!oldPath || !newPath || oldPath === newPath) return;
+  const all = readAllPrefs();
+  let changed = false;
+  for (const [username, prev] of Object.entries(all)) {
+    let userChanged = false;
+    let followed = prev.followedProjects;
+    if (Array.isArray(followed)) {
+      const mapped = Array.from(new Set(followed.map((p) => replacePathPrefix(p, oldPath, newPath))));
+      if (mapped.length !== followed.length || mapped.some((p, i) => p !== followed![i])) {
+        followed = mapped;
+        userChanged = true;
+      }
+    }
+    let hidden = prev.hiddenProjects;
+    if (Array.isArray(hidden)) {
+      const mapped = Array.from(new Set(hidden.map((p) => replacePathPrefix(p, oldPath, newPath))));
+      if (mapped.length !== hidden.length || mapped.some((p, i) => p !== hidden![i])) {
+        hidden = mapped;
+        userChanged = true;
+      }
+    }
+    let aliases = prev.projectAliases;
+    if (aliases && typeof aliases === "object") {
+      const nextAliases: Record<string, string> = {};
+      let aliasChanged = false;
+      for (const [k, v] of Object.entries(aliases)) {
+        const nk = replacePathPrefix(k, oldPath, newPath);
+        if (nk !== k) aliasChanged = true;
+        nextAliases[nk] = v;
+      }
+      if (aliasChanged) {
+        aliases = nextAliases;
+        userChanged = true;
+      }
+    }
+    if (userChanged) {
+      all[username] = {
+        ...prev,
+        ...(followed !== undefined ? { followedProjects: followed } : {}),
+        ...(hidden !== undefined ? { hiddenProjects: hidden } : {}),
+        ...(aliases !== undefined ? { projectAliases: aliases } : {}),
+      };
+      changed = true;
+    }
+  }
+  if (changed) writeAllPrefs(all);
+}
+
+export function cleanupDeletedProjectPrefsAllUsers(projectPath: string) {
+  if (!projectPath) return;
+  const all = readAllPrefs();
+  let changed = false;
+  for (const [username, prev] of Object.entries(all)) {
+    let userChanged = false;
+    let followed = prev.followedProjects;
+    if (Array.isArray(followed)) {
+      const filtered = followed.filter((p) => !isSameOrInsidePath(projectPath, p));
+      if (filtered.length !== followed.length) {
+        followed = filtered;
+        userChanged = true;
+      }
+    }
+    let hidden = prev.hiddenProjects;
+    if (Array.isArray(hidden)) {
+      const filtered = hidden.filter((p) => !isSameOrInsidePath(projectPath, p));
+      if (filtered.length !== hidden.length) {
+        hidden = filtered;
+        userChanged = true;
+      }
+    }
+    let aliases = prev.projectAliases;
+    if (aliases && typeof aliases === "object") {
+      const nextAliases: Record<string, string> = {};
+      let aliasChanged = false;
+      for (const [k, v] of Object.entries(aliases)) {
+        if (isSameOrInsidePath(projectPath, k)) aliasChanged = true;
+        else nextAliases[k] = v;
+      }
+      if (aliasChanged) {
+        aliases = nextAliases;
+        userChanged = true;
+      }
+    }
+    if (userChanged) {
+      all[username] = {
+        ...prev,
+        ...(followed !== undefined ? { followedProjects: followed } : {}),
+        ...(hidden !== undefined ? { hiddenProjects: hidden } : {}),
+        ...(aliases !== undefined ? { projectAliases: aliases } : {}),
+      };
+      changed = true;
+    }
+  }
+  if (changed) writeAllPrefs(all);
 }
 
 export function getUserPrefs(username: string): UserPrefs {
@@ -72,6 +236,8 @@ export function updatePrefsHandler(req: Request, res: Response) {
     notifyOnDone:
       typeof body.notifyOnDone === "boolean" ? body.notifyOnDone : Boolean(prev.notifyOnDone),
     ...(followedProjects !== undefined ? { followedProjects } : {}),
+    ...(prev.hiddenProjects !== undefined ? { hiddenProjects: prev.hiddenProjects } : {}),
+    ...(prev.projectAliases !== undefined ? { projectAliases: prev.projectAliases } : {}),
   };
   all[req.user.username] = next;
   writeAllPrefs(all);

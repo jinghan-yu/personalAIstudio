@@ -107,6 +107,44 @@ export const api = {
       body: JSON.stringify({ name, root }),
     }),
 
+  renameProject: (payload: {
+    projectPath: string;
+    name: string;
+    renameFolder?: boolean;
+    folderName?: string;
+  }) =>
+    request<{
+      project: ProjectInfo;
+      oldPath: string;
+      newPath: string;
+      renamedFolder: boolean;
+      migratedThreadIds?: string[];
+    }>("/api/projects/rename", {
+      method: "PATCH",
+      body: JSON.stringify(payload),
+    }),
+
+  restoreProject: (projectPath: string) =>
+    request<{ ok: boolean; project: ProjectInfo }>("/api/projects/restore", {
+      method: "POST",
+      body: JSON.stringify({ projectPath }),
+    }),
+
+  deleteProject: (payload: {
+    projectPath: string;
+    deleteFolder: boolean;
+    confirmName?: string;
+  }) =>
+    request<{
+      ok: boolean;
+      projectPath: string;
+      deleteFolder: boolean;
+      deletedThreadIds: string[];
+    }>("/api/projects", {
+      method: "DELETE",
+      body: JSON.stringify(payload),
+    }),
+
   listThreads: (projectPath?: string) => {
     const q = projectPath ? `?projectPath=${encodeURIComponent(projectPath)}` : "";
     return request<{ threads: ThreadSummary[] }>(`/api/threads${q}`);
@@ -119,18 +157,22 @@ export const api = {
     }),
 
   getThread: (id: string) =>
-    request<{ thread: Thread; activeRun?: { runId: string; status: string; engine: EngineId } }>(
-      `/api/threads/${encodeURIComponent(id)}`
-    ),
+    request<{
+      thread: Thread;
+      activeRun?: { runId: string; status: string; engine: EngineId; supportsMidRun?: boolean };
+    }>(`/api/threads/${encodeURIComponent(id)}`),
 
   updateThread: (
     id: string,
     patch: { title?: string; engine?: EngineId; pinned?: boolean; model?: string; effort?: string }
   ) =>
-    request<{ thread: Thread }>(`/api/threads/${encodeURIComponent(id)}`, {
-      method: "PATCH",
-      body: JSON.stringify(patch),
-    }),
+    request<{ thread: Thread; ok?: boolean; id?: string; title?: string; updatedAt?: string }>(
+      `/api/threads/${encodeURIComponent(id)}`,
+      {
+        method: "PATCH",
+        body: JSON.stringify(patch),
+      }
+    ),
 
   deleteThread: (id: string) =>
     request<{ ok: boolean }>(`/api/threads/${encodeURIComponent(id)}`, {
@@ -158,6 +200,8 @@ export const api = {
       runId: string;
       userMessage: Message;
       assistantMessage: Message;
+      steered?: boolean;
+      splitFromMessageId?: string;
       queued: boolean;
     }>(`/api/threads/${encodeURIComponent(threadId)}/messages`, {
       method: "POST",

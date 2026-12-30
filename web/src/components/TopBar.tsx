@@ -1,10 +1,11 @@
-import React from "react";
-import { Clock, Gauge, Menu, PanelLeft, PanelRight, Sparkles, Trash2 } from "lucide-react";
+import React, { useEffect, useState } from "react";
+import { Check, Clock, Gauge, Menu, PanelLeft, PanelRight, Pencil, Sparkles, Trash2, X } from "lucide-react";
 import type { EngineId, EnginesMetaResponse, HealthInfo, ScheduleTask } from "../types";
 import { ENGINE_META, EngineIcon } from "./EngineBadge";
 
 interface TopBarProps {
   projectName: string;
+  activeThreadId?: string | null;
   threadTitle: string;
   selectedEngine: EngineId;
   health: HealthInfo | null;
@@ -19,6 +20,7 @@ interface TopBarProps {
   onOpenQuota: () => void;
   onOpenThreadPatrol: () => void;
   onOpenAssistantPanel: () => void;
+  onRenameActiveThread?: (nextTitle: string) => Promise<void>;
   onDeleteActiveThread: () => void;
   onToggleSidebar: () => void;
   onToggleInspector: () => void;
@@ -28,6 +30,7 @@ const ENGINES: EngineId[] = ["agy", "codex", "claude"];
 
 export function TopBar({
   projectName,
+  activeThreadId,
   threadTitle,
   selectedEngine,
   health,
@@ -42,10 +45,42 @@ export function TopBar({
   onOpenQuota,
   onOpenThreadPatrol,
   onOpenAssistantPanel,
+  onRenameActiveThread,
   onDeleteActiveThread,
   onToggleSidebar,
   onToggleInspector,
 }: TopBarProps) {
+  const [editingTitle, setEditingTitle] = useState(false);
+  const [draftTitle, setDraftTitle] = useState(threadTitle);
+  const [savingTitle, setSavingTitle] = useState(false);
+
+  useEffect(() => {
+    setEditingTitle(false);
+    setDraftTitle(threadTitle);
+  }, [activeThreadId]);
+
+  const startEditTitle = () => {
+    if (!canDeleteThread || !onRenameActiveThread) return;
+    setDraftTitle(threadTitle);
+    setEditingTitle(true);
+  };
+
+  const commitTitle = async (e?: React.FormEvent) => {
+    e?.preventDefault();
+    const next = draftTitle.trim();
+    if (!next || next === threadTitle) {
+      setEditingTitle(false);
+      return;
+    }
+    if (!onRenameActiveThread) return;
+    setSavingTitle(true);
+    try {
+      await onRenameActiveThread(next);
+      setEditingTitle(false);
+    } finally {
+      setSavingTitle(false);
+    }
+  };
   const curQuota = enginesMeta?.engines?.[selectedEngine]?.quota;
   const primaryPct = curQuota?.buckets?.[0]?.remainingPercent;
   const quotaBadgeColor =
@@ -93,7 +128,73 @@ export function TopBar({
             <span className="hidden sm:inline" style={{ color: "var(--text-muted)" }}>
               /
             </span>
-            <span className="font-semibold truncate tracking-tight">{threadTitle}</span>
+            {editingTitle ? (
+              <form
+                onSubmit={commitTitle}
+                className="flex items-center gap-1 min-w-0 flex-1 max-w-[320px]"
+              >
+                <input
+                  type="text"
+                  autoFocus
+                  maxLength={160}
+                  disabled={savingTitle}
+                  value={draftTitle}
+                  onChange={(e) => setDraftTitle(e.target.value)}
+                  onFocus={(e) => e.currentTarget.select()}
+                  onKeyDown={(e) => {
+                    if (e.key === "Escape") {
+                      e.preventDefault();
+                      setEditingTitle(false);
+                    }
+                  }}
+                  className="min-w-0 flex-1 rounded-lg px-2 py-0.5 text-[14px] sm:text-[13px] font-medium outline-none"
+                  style={{
+                    backgroundColor: "var(--bg-surface-2)",
+                    border: "1px solid var(--border-strong)",
+                    color: "var(--text-primary)",
+                  }}
+                />
+                <button
+                  type="submit"
+                  disabled={savingTitle || !draftTitle.trim()}
+                  title="保存对话名称"
+                  className="p-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white cursor-pointer shrink-0 disabled:opacity-45"
+                >
+                  <Check className="w-3.5 h-3.5" />
+                </button>
+                <button
+                  type="button"
+                  disabled={savingTitle}
+                  onClick={() => setEditingTitle(false)}
+                  title="取消"
+                  className="p-1 rounded-md hover:bg-white/10 cursor-pointer shrink-0"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <X className="w-3.5 h-3.5" />
+                </button>
+              </form>
+            ) : (
+              <div className="group/title min-w-0 flex items-center gap-1">
+                <span
+                  onDoubleClick={startEditTitle}
+                  title={canDeleteThread && onRenameActiveThread ? "双击或点击右侧铅笔重命名对话" : undefined}
+                  className="font-semibold truncate tracking-tight"
+                >
+                  {threadTitle}
+                </span>
+                {canDeleteThread && onRenameActiveThread && (
+                  <button
+                    type="button"
+                    onClick={startEditTitle}
+                    title="重命名当前对话"
+                    className="p-1 rounded-md opacity-55 sm:opacity-0 sm:group-hover/title:opacity-100 hover:opacity-100 hover:bg-white/10 transition-all cursor-pointer shrink-0"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    <Pencil className="w-3.5 h-3.5 sm:w-3 sm:h-3" />
+                  </button>
+                )}
+              </div>
+            )}
           </div>
         </div>
 

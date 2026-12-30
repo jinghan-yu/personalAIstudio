@@ -19,6 +19,9 @@ export interface HealthInfo {
 export interface ProjectInfo {
   id: string;
   name: string;
+  folderName?: string;
+  hasAlias?: boolean;
+  hidden?: boolean;
   path: string;
   root: string;
   isRoot: boolean;
@@ -63,6 +66,7 @@ export interface Message {
   usage?: MessageUsage;
   status?: "queued" | "running" | "done" | "error" | "aborted";
   error?: string;
+  midRun?: boolean;
   createdAt: string;
 }
 
@@ -102,6 +106,7 @@ export interface ActiveRunInfo {
   engine: EngineId;
   status: string;
   startedAt: string;
+  supportsMidRun?: boolean;
 }
 
 export interface FileEntry {
@@ -153,6 +158,8 @@ export interface UserPrefs {
   barkUrl?: string;
   notifyOnDone?: boolean;
   followedProjects?: string[];
+  hiddenProjects?: string[];
+  projectAliases?: Record<string, string>;
 }
 
 export interface EngineModelOption {
@@ -280,10 +287,13 @@ export interface AssistantSnapshot {
 }
 
 export type StreamEvent =
-  | { type: "status"; status: "queued" | "running" | "done" | "error" | "aborted"; engine: EngineId }
-  | { type: "text_delta"; delta: string }
-  | { type: "thinking_delta"; delta: string }
-  | { type: "tool_event"; tool: ToolEvent }
-  | { type: "usage"; usage: MessageUsage }
-  | { type: "done"; message: Message }
-  | { type: "error"; error: string };
+  | { type: "snapshot"; message: Message; priorMessages?: Message[] }
+  | { type: "status"; status: "queued" | "running" | "done" | "error" | "aborted"; engine: EngineId; messageId?: string }
+  | { type: "text_delta"; delta: string; messageId?: string }
+  | { type: "thinking_delta"; delta: string; messageId?: string }
+  | { type: "tool_event"; tool: ToolEvent; messageId?: string }
+  | { type: "usage"; usage: MessageUsage; messageId?: string }
+  | { type: "user_injected"; userMessage: Message; beforeMessageId: string }
+  | { type: "turn_split"; sealedMessage: Message; userMessage: Message; assistantMessage: Message }
+  | { type: "done"; message: Message; priorMessages?: Message[] }
+  | { type: "error"; error: string; messageId?: string };

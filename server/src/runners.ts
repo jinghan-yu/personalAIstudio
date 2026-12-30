@@ -10,7 +10,8 @@ import { notifyRunFinished } from "./extras";
 import { buildAssistantContextBlock, getAssistantThreadId } from "./assistant";
 import { adoptAgySchedule } from "./scheduler";
 import { attachmentsFor, projectDirectory } from "./files";
-import { ownedThread, saveThread } from "./store";
+import { attemptAgyAcp, attemptCodexAppServer, LiveEngineSink } from "./live_engines";
+import { compactToolTitle, ownedThread, saveThread } from "./store";
 import { Attachment, EngineId, HttpError, Message, MessageUsage, Mode, RunEvent, RunStatus, Thread, ToolEvent, UserInfo } from "./types";
 
 interface Run {
@@ -26,11 +27,14 @@ interface Run {
   status: RunStatus;
   startedAt: string;
   assistant: Message;
+  priorAssistants: Message[];
+  pendingSteers: string[];
+  steerHandler?: (text: string) => Promise<void>;
+  steerClosed?: boolean;
   prompt: string;
   handoffPrompt: string;
   session?: string;
   pendingSession?: string;
-  events: RunEvent[];
   subscribers: Set<Response>;
   controller: AbortController;
 }
@@ -39,6 +43,9 @@ const runs = new Map<string, Run>();
 const active = new Map<string, Run>();
 const claudeQueue: Run[] = [];
 const CLAUDE_COOLDOWN_MS = 3000;
+const SSE_MAX_BUFFER_BYTES = 4 * 1024 * 1024;
+const FINISHED_RUN_TTL_MS = 10 * 60_000;
+const CLAUDE_PRINT_BG_WAIT_CEILING_MS = process.env.CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS || "3600000";
 let claudeBusy = false;
 
 export function executableExists(engine: EngineId) {
@@ -53,42 +60,93 @@ export function executableExists(engine: EngineId) {
   });
 }
 
-function send(res: Response, event: RunEvent) {
-  // Disconnect slow clients so they can reconnect and replay.
-  if (res.writableLength > 1024 * 1024) {
+function sendPayload(res: Response, payload: string, force = false) {
+  if (res.destroyed) return;
+  // Disconnect genuinely stalled clients so they can reconnect and receive a fresh snapshot.
+  if (!force && res.writableLength > SSE_MAX_BUFFER_BYTES) {
     res.destroy();
     return;
   }
-  res.write(`data: ${JSON.stringify(event)}\n\n`);
+  res.write(payload);
+}
+
+function send(res: Response, event: RunEvent, force = false) {
+  sendPayload(res, `data: ${JSON.stringify(event)}\n\n`, force);
 }
 
 function emit(run: Run, event: RunEvent) {
-  const snapshot = structuredClone(event);
-  run.events.push(snapshot);
-  for (const res of run.subscribers) send(res, snapshot);
+  if (run.subscribers.size === 0) return;
+  const payload = `data: ${JSON.stringify(event)}\n\n`;
+  for (const res of run.subscribers) sendPayload(res, payload);
 }
 
 function setStatus(run: Run, status: RunStatus) {
   run.assistant.status = run.status = status;
-  emit(run, { type: "status", status, engine: run.engine });
+  emit(run, { type: "status", status, engine: run.engine, messageId: run.assistant.id });
 }
 
 export function getActive(threadId: string) {
   const run = active.get(threadId);
-  return run && { runId: run.id, status: run.status, engine: run.engine };
+  return run && {
+    runId: run.id,
+    status: run.status,
+    engine: run.engine,
+    supportsMidRun: !run.steerClosed,
+  };
+}
+
+export function withLiveRun(thread: Thread): Thread {
+  const run = active.get(thread.id);
+  if (!run) return thread;
+  const liveById = new Map<string, Message>();
+  for (const prior of run.priorAssistants) {
+    liveById.set(prior.id, structuredClone(prior));
+  }
+  liveById.set(run.assistant.id, structuredClone(run.assistant));
+  let changed = false;
+  const messages = thread.messages.map(message => {
+    const live = liveById.get(message.id);
+    if (!live) return message;
+    changed = true;
+    return live;
+  });
+  return changed ? { ...thread, messages } : thread;
 }
 
 export function listRuns(owner: string) {
   return [...active.values()].filter(run => run.user.username === owner).map(run => ({
     runId: run.id, threadId: run.threadId, threadTitle: run.threadTitle, projectPath: run.projectPath,
-    engine: run.engine, status: run.status, startedAt: run.startedAt,
+    engine: run.engine, status: run.status, startedAt: run.startedAt, supportsMidRun: !run.steerClosed,
   }));
+}
+
+export function listRunsInPath(targetPath: string, owner?: string) {
+  const prefix = targetPath.endsWith(path.sep) ? targetPath : targetPath + path.sep;
+  return [...active.values()]
+    .filter(run =>
+      (owner === undefined || run.user.username === owner) &&
+      (run.projectPath === targetPath || run.projectPath.startsWith(prefix))
+    )
+    .map(run => ({
+      runId: run.id, threadId: run.threadId, threadTitle: run.threadTitle, projectPath: run.projectPath,
+      engine: run.engine, status: run.status, owner: run.user.username,
+    }));
 }
 
 function ownedRun(owner: string, id: string) {
   const run = runs.get(id);
   if (!run || run.user.username !== owner) throw new HttpError(404, "Run not found");
   return run;
+}
+
+function scheduleRunCleanup(runId: string) {
+  const timer = setTimeout(() => {
+    const existing = runs.get(runId);
+    if (existing && active.get(existing.threadId) !== existing) {
+      runs.delete(runId);
+    }
+  }, FINISHED_RUN_TTL_MS);
+  timer.unref();
 }
 
 export function streamRun(owner: string, id: string, res: Response) {
@@ -100,18 +158,21 @@ export function streamRun(owner: string, id: string, res: Response) {
     "X-Accel-Buffering": "no",
   });
   res.flushHeaders();
-  for (const event of run.events) {
-    if (res.destroyed) return;
-    send(res, event);
-  }
-  if (res.destroyed) return;
+  const snapshotMessage = structuredClone(run.assistant);
+  const priorMessages = run.priorAssistants.length
+    ? run.priorAssistants.map(m => structuredClone(m))
+    : undefined;
   if (active.get(run.threadId) !== run) {
+    if (run.assistant.error) send(res, { type: "error", error: run.assistant.error, messageId: run.assistant.id }, true);
+    send(res, { type: "done", message: snapshotMessage, ...(priorMessages ? { priorMessages } : {}) }, true);
     res.end();
     return;
   }
+  send(res, { type: "snapshot", message: snapshotMessage, ...(priorMessages ? { priorMessages } : {}) }, true);
+  if (res.destroyed) return;
   run.subscribers.add(res);
   const timer = setInterval(() => {
-    if (res.writableLength > 1024 * 1024) res.destroy();
+    if (res.writableLength > SSE_MAX_BUFFER_BYTES) res.destroy();
     else res.write(": keepalive\n\n");
   }, 15_000);
   timer.unref();
@@ -123,14 +184,37 @@ export function streamRun(owner: string, id: string, res: Response) {
 
 function finish(run: Run, status: "done" | "aborted" | "error", error?: string) {
   if (active.get(run.threadId) !== run) return;
+  run.steerClosed = true;
+  run.steerHandler = undefined;
+  run.pendingSteers.length = 0;
+  // Ensure no prior split assistant retains a dangling "running" tool spinner once the whole run ends
+  const fallbackToolStatus: ToolEvent["status"] = status === "done" ? "done" : "error";
+  for (const prior of run.priorAssistants) {
+    if (prior.tools) {
+      for (const t of prior.tools) {
+        if (t.status === "running") t.status = fallbackToolStatus;
+      }
+    }
+  }
   run.assistant.error = error;
   run.assistant.status = status;
   let persistenceError: unknown;
   try {
     const thread = ownedThread(run.user.username, run.threadId);
+    let updatedAny = false;
+    for (const prior of run.priorAssistants) {
+      const pIdx = thread.messages.findIndex(message => message.id === prior.id);
+      if (pIdx !== -1) {
+        thread.messages[pIdx] = prior;
+        updatedAny = true;
+      }
+    }
     const index = thread.messages.findIndex(message => message.id === run.assistant.id);
     if (index !== -1) {
       thread.messages[index] = run.assistant;
+      updatedAny = true;
+    }
+    if (updatedAny) {
       if (run.pendingSession && status === "done") thread.engineSessions[run.engine] = run.pendingSession;
       thread.updatedAt = new Date().toISOString();
       saveThread(thread);
@@ -142,9 +226,17 @@ function finish(run: Run, status: "done" | "aborted" | "error", error?: string) 
     run.assistant.error = error;
   }
   active.delete(run.threadId);
+  scheduleRunCleanup(run.id);
   setStatus(run, status);
-  if (error) emit(run, { type: "error", error });
-  emit(run, { type: "done", message: run.assistant });
+  if (error) emit(run, { type: "error", error, messageId: run.assistant.id });
+  const priorMessages = run.priorAssistants.length
+    ? run.priorAssistants.map(m => structuredClone(m))
+    : undefined;
+  emit(run, {
+    type: "done",
+    message: structuredClone(run.assistant),
+    ...(priorMessages ? { priorMessages } : {}),
+  });
   for (const res of run.subscribers) res.end();
   run.subscribers.clear();
   notifyRunFinished(
@@ -169,13 +261,17 @@ export function stopRun(owner: string, id: string) {
 
 function abort(run: Run, deleting = false) {
   if (active.get(run.threadId) !== run) return;
+  run.steerClosed = true;
+  run.steerHandler = undefined;
+  run.pendingSteers.length = 0;
   run.controller.abort();
   const index = claudeQueue.indexOf(run);
   if (index !== -1) claudeQueue.splice(index, 1);
   if (deleting) {
     active.delete(run.threadId);
+    scheduleRunCleanup(run.id);
     setStatus(run, "aborted");
-    emit(run, { type: "done", message: run.assistant });
+    emit(run, { type: "done", message: structuredClone(run.assistant) });
     for (const res of run.subscribers) res.end();
     run.subscribers.clear();
     return;
@@ -220,7 +316,8 @@ export function startRun(
   const run: Run = {
     id: randomUUID(), user, threadId: thread.id, threadTitle: thread.title,
     projectPath: thread.projectPath, engine, mode, model, effort, status, startedAt: timestamp,
-    assistant: { ...assistantMessage }, session, events: [], subscribers: new Set(),
+    assistant: { ...assistantMessage }, priorAssistants: [], pendingSteers: [],
+    session, subscribers: new Set(),
     controller: new AbortController(), handoffPrompt: assistantPrefix + prefix + content + attachmentSuffix,
     prompt: assistantPrefix + (!session || (previousEngine && previousEngine !== engine) ? prefix : "") + content + attachmentSuffix,
   };
@@ -243,7 +340,108 @@ export function startRun(
   } else {
     void execute(run);
   }
-  return { runId: run.id, userMessage, assistantMessage, queued };
+  return { runId: run.id, userMessage, assistantMessage, steered: false, queued };
+}
+
+export async function steerActiveRun(
+  user: UserInfo,
+  thread: Thread,
+  content: string,
+  attachments?: Attachment[],
+): Promise<{
+  runId: string;
+  userMessage: Message;
+  assistantMessage: Message;
+  steered: true;
+  queued: false;
+  splitFromMessageId?: string;
+} | null> {
+  const run = active.get(thread.id);
+  if (!run || run.user.username !== user.username || run.steerClosed || run.controller.signal.aborted) {
+    return null;
+  }
+  const timestamp = new Date().toISOString();
+  const attachmentSuffix = attachments?.length
+    ? `\n\n[Attached files in workspace]\n${attachments.map(file => `- ${file.name}: ${file.path}`).join("\n")}`
+    : "";
+  const steerPrompt = content + attachmentSuffix;
+  const userMessage: Message = {
+    id: randomUUID(),
+    role: "user",
+    content,
+    attachments,
+    midRun: true,
+    createdAt: timestamp,
+  };
+
+  const cur = run.assistant;
+  const hasVisibleProgress = Boolean(
+    cur.content.trim() || (cur.thinking && cur.thinking.trim()) || (cur.tools && cur.tools.length > 0)
+  );
+  let splitFromMessageId: string | undefined;
+
+  if (!hasVisibleProgress) {
+    const idx = thread.messages.findIndex(m => m.id === cur.id);
+    if (idx !== -1) thread.messages.splice(idx, 0, userMessage);
+    else thread.messages.push(userMessage);
+    thread.updatedAt = timestamp;
+    saveThread(thread);
+    emit(run, { type: "user_injected", userMessage, beforeMessageId: cur.id });
+  } else {
+    const sealed = cur;
+    sealed.status = "done";
+    run.priorAssistants.push(sealed);
+    splitFromMessageId = sealed.id;
+
+    const nextAssistant: Message = {
+      id: randomUUID(),
+      role: "assistant",
+      engine: run.engine,
+      model: run.model,
+      effort: run.effort,
+      content: "",
+      status: "running",
+      createdAt: timestamp,
+    };
+
+    const idx = thread.messages.findIndex(m => m.id === sealed.id);
+    if (idx !== -1) thread.messages[idx] = sealed;
+    thread.messages.push(userMessage, nextAssistant);
+    thread.updatedAt = timestamp;
+    saveThread(thread);
+
+    run.assistant = nextAssistant;
+    emit(run, {
+      type: "turn_split",
+      sealedMessage: structuredClone(sealed),
+      userMessage,
+      assistantMessage: nextAssistant,
+    });
+  }
+
+  if (run.steerHandler) {
+    try {
+      await run.steerHandler(steerPrompt);
+    } catch (err) {
+      const msg = err instanceof Error ? err.message : "";
+      if (msg === "RUN_CLOSING") {
+        console.warn(`[steer] run ${run.id} closed during mid-run dispatch`);
+      } else {
+        console.error(`[steer] run ${run.id} dispatch error:`, err);
+      }
+    }
+  } else {
+    run.pendingSteers.push(steerPrompt);
+  }
+
+  return {
+    runId: run.id,
+    userMessage,
+    assistantMessage: run.assistant,
+    steered: true,
+    queued: false,
+    ...(splitFromMessageId ? { splitFromMessageId } : {}),
+  };
 }
 
 function drainClaude() {
@@ -263,55 +461,9 @@ function drainClaude() {
   });
 }
 
-function argsFor(
-  engine: EngineId,
-  mode: Mode,
-  prompt: string,
-  session?: string,
-  model?: string,
-  effort?: string,
-  userRole: UserInfo["role"] = "friend",
-) {
-  // Keep a prompt that begins with a dash from being parsed as a CLI option.
-  const printPrompt = prompt.startsWith("-") ? `\n${prompt}` : prompt;
-  switch (engine) {
-    case "codex": {
-      const sandbox =
-        mode === "plan"
-          ? "read-only"
-          : userRole === "admin"
-            ? "danger-full-access"
-            : "workspace-write";
-      const options = [
-        "--json", "--skip-git-repo-check", "-c", 'approval_policy="never"',
-        ...(sandbox === "workspace-write" ? ["-c", "sandbox_workspace_write.network_access=true"] : []),
-        ...(model ? ["-m", model] : []),
-        ...(effort ? ["-c", `model_reasoning_effort="${effort}"`] : []),
-      ];
-      return session
-        ? ["exec", "resume", session, ...options, "-c", `sandbox_mode="${sandbox}"`, "--", prompt]
-        : ["exec", ...options, "--sandbox", sandbox, "--", prompt];
-    }
-    case "agy":
-      return [
-        "--output-format", "stream-json", "--mode", mode, "--dangerously-skip-permissions",
-        ...(model ? ["--model", model] : []),
-        ...(session ? ["--conversation", session] : []), "-p", printPrompt,
-      ];
-    case "claude":
-      return [
-        "-p", printPrompt, "--output-format", "stream-json", "--verbose", "--include-partial-messages",
-        ...(mode === "plan" ? ["--permission-mode", "plan"] : ["--dangerously-skip-permissions"]),
-        ...(model && model !== "default" ? ["--model", model] : []),
-        ...(effort ? ["--effort", effort] : []),
-        ...(session ? ["--resume", session] : []),
-      ];
-  }
-}
-
 function launch(
   command: string, args: string[], cwd: string, signal: AbortSignal, silent = false,
-  extraEnv?: Record<string, string | undefined>,
+  extraEnv?: Record<string, string | undefined>, pipeStdin = false,
 ) {
   signal.throwIfAborted();
   const env = extraEnv ? { ...cliEnv } : cliEnv;
@@ -322,7 +474,7 @@ function launch(
   }
   const child = spawn(command, args, {
     cwd, env, detached: process.platform !== "win32",
-    stdio: ["ignore", "pipe", "pipe"],
+    stdio: [pipeStdin ? "pipe" : "ignore", "pipe", "pipe"],
   });
   if (silent) {
     child.stdout?.resume();
@@ -365,58 +517,45 @@ class Parser {
   private adoptedScheduleSteps = new Set<number>();
   private streamedText = false;
   private streamedThinking = false;
+  private hasClaudeAnswerText = false;
   failure?: string;
   progressed = false;
   adoptedSchedule = false;
   adoptedScheduleSummary = "";
   agyFinalReplyDone = false;
   lastEventWasActivity = false;
+  onClaudeUserReplay?: () => void;
+  onClaudeResult?: (isError: boolean) => void;
+
+  resetClaudeTurnFlags() {
+    this.streamedText = false;
+    this.streamedThinking = false;
+    this.hasClaudeAnswerText = false;
+    this.failure = undefined;
+  }
 
   constructor(private run: Run) {}
 
   private session(value: unknown) {
     if (typeof value !== "string" || !value || value.startsWith("-") || value.includes("\0") ||
         value === this.run.pendingSession) return;
-    const thread = ownedThread(this.run.user.username, this.run.threadId);
-    if (thread.engineSessions[this.run.engine] !== value) {
-      thread.engineSessions[this.run.engine] = value;
-      saveThread(thread);
-    }
+    saveRunSession(this.run, value);
     this.run.pendingSession = value;
   }
 
-  private text(type: "text_delta" | "thinking_delta", delta: unknown) {
+  private text(type: "text_delta" | "thinking_delta", delta: unknown, segmentStart = false) {
     if (typeof delta !== "string" || !delta) return;
     this.progressed = true;
-    if (type === "text_delta") this.run.assistant.content += delta;
-    else this.run.assistant.thinking = (this.run.assistant.thinking ?? "") + delta;
-    emit(this.run, { type, delta });
+    appendRunDelta(this.run, type, delta, segmentStart);
   }
 
   private tool(tool: ToolEvent) {
     this.progressed = true;
-    const bounded: ToolEvent = {
-      ...tool,
-      input: trimToolText(tool.input, 2400),
-      output: trimToolText(tool.output, 4000),
-    };
-    const tools = this.run.assistant.tools ??= [];
-    const index = tools.findIndex(entry => entry.id === bounded.id);
-    if (index === -1) tools.push(bounded);
-    else tools[index] = { ...tools[index], ...bounded };
-    emit(this.run, { type: "tool_event", tool: index === -1 ? bounded : tools[index] });
+    applyToolToRun(this.run, tool);
   }
 
   private usage(values: MessageUsage) {
-    const usage = { ...this.run.assistant.usage };
-    for (const key of ["inputTokens", "outputTokens", "costUsd", "durationMs"] as const) {
-      const value = values[key];
-      if (typeof value === "number" && Number.isFinite(value)) usage[key] = value;
-    }
-    if (Object.keys(usage).length) {
-      this.run.assistant.usage = usage;
-      emit(this.run, { type: "usage", usage });
-    }
+    applyRunUsage(this.run, values);
   }
 
   // CLI event formats are external and may add event types or fields.
@@ -588,6 +727,7 @@ class Parser {
   }
 
   private claude(event: JsonObject) {
+    const isSubagent = Boolean(event.parent_tool_use_id);
     if (event.type === "system" && event.subtype === "init") {
       this.session(event.session_id);
       if (
@@ -602,20 +742,28 @@ class Parser {
     if (event.type === "rate_limit_event" && event.rate_limit_info && typeof event.rate_limit_info === "object") {
       persistClaudeRateLimit(event.rate_limit_info, event.written_at);
     }
-    if (event.type === "stream_event") {
+    if (event.type === "stream_event" && !isSubagent) {
       const stream = event.event;
       if (stream?.type === "message_start") {
         this.streamedText = false;
         this.streamedThinking = false;
       }
       if (stream?.type === "content_block_delta" && stream.delta?.type === "text_delta") {
-        this.streamedText ||= Boolean(stream.delta.text);
-        this.text("text_delta", stream.delta.text);
+        const first = !this.streamedText;
+        if (stream.delta.text) {
+          this.streamedText = true;
+          this.hasClaudeAnswerText = true;
+        }
+        this.text("text_delta", stream.delta.text, first);
       }
       if (stream?.type === "content_block_delta" && stream.delta?.type === "thinking_delta") {
+        const first = !this.streamedThinking;
         this.streamedThinking ||= Boolean(stream.delta.thinking);
-        this.text("thinking_delta", stream.delta.thinking);
+        this.text("thinking_delta", stream.delta.thinking, first);
       }
+    }
+    if (event.type === "user" && event.isReplay === true) {
+      this.onClaudeUserReplay?.();
     }
     const blocks = event.message?.content;
     if (Array.isArray(blocks)) {
@@ -623,28 +771,44 @@ class Parser {
         if (!block || typeof block !== "object") continue;
         if (event.type === "assistant") {
           if (block.type === "tool_use") {
-            this.tool({ id: String(block.id), title: asText(block.name) || "Tool", kind: "tool",
-              status: "running", input: asText(block.input) });
+            const baseTitle = asText(block.name) || "Tool";
+            this.tool({
+              id: String(block.id),
+              title: isSubagent ? `[Subagent] ${baseTitle}` : baseTitle,
+              kind: "tool",
+              status: "running",
+              input: asText(block.input),
+            });
           }
-          if (block.type === "text" && !this.streamedText) this.text("text_delta", block.text);
-          if (block.type === "thinking" && !this.streamedThinking) this.text("thinking_delta", block.thinking);
+          if (!isSubagent && block.type === "text" && !this.streamedText) {
+            if (block.text) this.hasClaudeAnswerText = true;
+            this.text("text_delta", block.text, true);
+          }
+          if (!isSubagent && block.type === "thinking" && !this.streamedThinking) {
+            this.text("thinking_delta", block.thinking, true);
+          }
         }
         if (event.type === "user" && block.type === "tool_result") {
-          const tool = this.run.assistant.tools?.find(entry => entry.id === block.tool_use_id);
-          if (tool) this.tool({ ...tool, output: asText(block.content), status: block.is_error ? "error" : "done" });
+          const hit = findToolInRun(this.run, String(block.tool_use_id));
+          if (hit) this.tool({ ...hit.tool, output: asText(block.content), status: block.is_error ? "error" : "done" });
         }
       }
-      if (event.type === "assistant") {
+      if (event.type === "assistant" && !isSubagent) {
         this.streamedText = false;
         this.streamedThinking = false;
       }
     }
     if (event.type === "result") {
       this.session(event.session_id);
-      if (event.is_error || String(event.subtype).startsWith("error")) {
+      const isErr = Boolean(event.is_error || String(event.subtype).startsWith("error"));
+      if (isErr) {
         this.failure = asText(event.errors ?? event.result) || "Claude run failed";
-      } else if (!this.run.assistant.content) this.text("text_delta", event.result);
+      } else if (!this.hasClaudeAnswerText && event.result) {
+        this.text("text_delta", event.result, true);
+        this.hasClaudeAnswerText = true;
+      }
       this.usage({ ...tokenUsage(event.usage), costUsd: event.total_cost_usd, durationMs: event.duration_ms });
+      this.onClaudeResult?.(isErr);
     }
   }
 }
@@ -881,121 +1045,251 @@ async function readOutput(child: ChildProcess, parser: Parser) {
   for await (const line of lines) parser.read(line);
 }
 
-async function attempt(run: Run, cwd: string, prompt: string, session?: string) {
+function findToolInRun(run: Run, toolId: string): { owner: Message; tool: ToolEvent } | undefined {
+  const curHit = run.assistant.tools?.find(t => t.id === toolId);
+  if (curHit) return { owner: run.assistant, tool: curHit };
+  for (let i = run.priorAssistants.length - 1; i >= 0; i--) {
+    const prior = run.priorAssistants[i];
+    const hit = prior.tools?.find(t => t.id === toolId);
+    if (hit) return { owner: prior, tool: hit };
+  }
+  return undefined;
+}
+
+function applyToolToRun(run: Run, tool: ToolEvent) {
+  const bounded: ToolEvent = {
+    ...tool,
+    title: compactToolTitle(tool.title) || "Tool",
+    input: trimToolText(tool.input, 2400),
+    output: trimToolText(tool.output, 4000),
+  };
+  const existing = findToolInRun(run, bounded.id);
+  const targetMsg = existing ? existing.owner : run.assistant;
+  const tools = targetMsg.tools ??= [];
+  const index = tools.findIndex(entry => entry.id === bounded.id);
+  if (index === -1) tools.push(bounded);
+  else tools[index] = { ...tools[index], ...bounded };
+  emit(run, { type: "tool_event", tool: index === -1 ? bounded : tools[index], messageId: targetMsg.id });
+}
+
+function paragraphBreakOn(existing: string, delta: string): string {
+  if (!existing || !/\S/.test(existing) || !delta) return "";
+  const tail = existing.slice(-4).replace(/\r\n/g, "\n");
+  const head = delta.slice(0, 4).replace(/\r\n/g, "\n");
+  const trailing = tail.endsWith("\n\n") ? 2 : tail.endsWith("\n") ? 1 : 0;
+  const leading = head.startsWith("\n\n") ? 2 : head.startsWith("\n") ? 1 : 0;
+  const needed = 2 - (trailing + leading);
+  return needed > 0 ? "\n".repeat(needed) : "";
+}
+
+function appendRunDelta(
+  run: Run,
+  type: "text_delta" | "thinking_delta",
+  delta: string,
+  segmentStart = false,
+) {
+  if (!delta) return;
+  const existing = type === "text_delta" ? run.assistant.content : (run.assistant.thinking ?? "");
+  const sep = segmentStart ? paragraphBreakOn(existing, delta) : "";
+  const combined = sep + delta;
+  if (type === "text_delta") {
+    run.assistant.content += combined;
+  } else {
+    run.assistant.thinking = (run.assistant.thinking ?? "") + combined;
+  }
+  emit(run, { type, delta: combined, messageId: run.assistant.id });
+}
+
+function applyRunUsage(run: Run, values: MessageUsage) {
+  const usage = { ...run.assistant.usage };
+  for (const key of ["inputTokens", "outputTokens", "costUsd", "durationMs"] as const) {
+    const value = values[key];
+    if (typeof value === "number" && Number.isFinite(value)) usage[key] = value;
+  }
+  if (Object.keys(usage).length) {
+    run.assistant.usage = usage;
+    emit(run, { type: "usage", usage, messageId: run.assistant.id });
+  }
+}
+
+function registerRunSteerHandler(run: Run, handler: (text: string) => Promise<void>) {
+  run.steerClosed = false;
+  run.steerHandler = handler;
+  if (run.pendingSteers.length > 0) {
+    const queued = run.pendingSteers.splice(0, run.pendingSteers.length);
+    void (async () => {
+      for (const item of queued) {
+        if (run.steerClosed || run.controller.signal.aborted) break;
+        try {
+          await handler(item);
+        } catch (err) {
+          console.error(`[steer] failed to flush queued mid-run message on ${run.id}:`, err);
+        }
+      }
+    })();
+  }
+}
+
+function saveRunSession(run: Run, value: string) {
+  const thread = ownedThread(run.user.username, run.threadId);
+  if (thread.engineSessions[run.engine] !== value) {
+    thread.engineSessions[run.engine] = value;
+    saveThread(thread);
+  }
+}
+
+function liveSinkForRun(run: Run): LiveEngineSink {
+  return {
+    user: run.user,
+    threadId: run.threadId,
+    engine: run.engine,
+    mode: run.mode,
+    model: run.model,
+    effort: run.effort,
+    get assistant() {
+      return run.assistant;
+    },
+    controller: run.controller,
+    get pendingSession() {
+      return run.pendingSession;
+    },
+    set pendingSession(val: string | undefined) {
+      run.pendingSession = val;
+    },
+    onSession: (value) => saveRunSession(run, value),
+    onText: (delta, segmentStart) => appendRunDelta(run, "text_delta", delta, segmentStart),
+    onThinking: (delta, segmentStart) => appendRunDelta(run, "thinking_delta", delta, segmentStart),
+    onTool: (tool) => applyToolToRun(run, tool),
+    onUsage: (usage) => applyRunUsage(run, usage),
+    onSteerReady: (handler) => registerRunSteerHandler(run, handler),
+    onSteerClosing: () => {
+      run.steerClosed = true;
+      run.steerHandler = undefined;
+    },
+    harvestAgySchedule: (convId, adoptedAlready) => {
+      const dummyParser = new Parser(run);
+      dummyParser.adoptedSchedule = adoptedAlready;
+      const res = harvestAgyTurnAfterSchedule(convId, run, dummyParser);
+      return {
+        ...res,
+        adoptedSummary: dummyParser.adoptedScheduleSummary || undefined,
+      };
+    },
+  };
+}
+
+async function attemptClaudeStreamJson(
+  run: Run,
+  cwd: string,
+  prompt: string,
+  session?: string,
+): Promise<{ progressed: boolean; error?: string; launchFailed: boolean }> {
   const startedAtMs = Date.now();
   const parser = new Parser(run);
-  const releaseController = new AbortController();
-  const onParentAbort = () => releaseController.abort();
+  const procController = new AbortController();
+  const onParentAbort = () => procController.abort();
   run.controller.signal.addEventListener("abort", onParentAbort, { once: true });
+
+  const args = [
+    "-p",
+    "--input-format", "stream-json",
+    "--output-format", "stream-json",
+    "--verbose",
+    "--include-partial-messages",
+    "--replay-user-messages",
+    ...(run.mode === "plan" ? ["--permission-mode", "plan"] : ["--dangerously-skip-permissions"]),
+    ...(run.model && run.model !== "default" ? ["--model", run.model] : []),
+    ...(run.effort ? ["--effort", run.effort] : []),
+    ...(session ? ["--resume", session] : []),
+  ];
+
   const { child, closed } = launch(
-    run.engine,
-    argsFor(run.engine, run.mode, prompt, session, run.model, run.effort, run.user.role),
+    "claude",
+    args,
     cwd,
-    releaseController.signal,
+    procController.signal,
     false,
     {
       RS_INTERNAL_URL: `http://127.0.0.1:${port}`,
       RS_INTERNAL_TOKEN: internalTokenFor(run.user.username),
       RS_OWNER: run.user.username,
       RS_THREAD_ID: run.threadId,
-      RS_ENGINE: run.engine,
+      RS_ENGINE: "claude",
       RS_MODEL: run.model,
-    }
+      CLAUDE_CODE_PRINT_BG_WAIT_CEILING_MS: CLAUDE_PRINT_BG_WAIT_CEILING_MS,
+    },
+    true,
   );
+  child.stdin?.on("error", () => {});
+
   let stderr = "";
-  let releasedForSchedule = false;
-  let idleHarvestTimer: NodeJS.Timeout | undefined;
-
-  const clearTimers = () => {
-    if (idleHarvestTimer) {
-      clearTimeout(idleHarvestTimer);
-      idleHarvestTimer = undefined;
-    }
-  };
-
-  const handleAgyIdleForBackgroundTasks = () => {
-    if (releasedForSchedule || run.engine !== "agy" || run.controller.signal.aborted) return;
-    clearTimers();
-    // Wait 350ms so AGY finishes flushing transcript_full.jsonl to disk before harvesting
-    idleHarvestTimer = setTimeout(() => {
-      if (releasedForSchedule || run.controller.signal.aborted) return;
-      const convId = run.pendingSession || session;
-      if (!convId) {
-        if (!parser.adoptedSchedule) return;
-        releasedForSchedule = true;
-        releaseController.abort();
-        return;
-      }
-      const harvested = harvestAgyTurnAfterSchedule(convId, run, parser);
-      if (!harvested.shouldRelease) return;
-
-      if (harvested.replyText) {
-        const existing = run.assistant.content.trim();
-        if (!existing) {
-          run.assistant.content = harvested.replyText;
-          emit(run, { type: "text_delta", delta: harvested.replyText });
-        } else if (!existing.includes(harvested.replyText.slice(0, 80))) {
-          const extra = `\n\n${harvested.replyText}`;
-          run.assistant.content += extra;
-          emit(run, { type: "text_delta", delta: extra });
-        }
-      }
-      if (harvested.extraUsage) {
-        run.assistant.usage = { ...(run.assistant.usage || {}), ...harvested.extraUsage };
-        emit(run, { type: "usage", usage: run.assistant.usage });
-      }
-      releasedForSchedule = true;
-      releaseController.abort();
-    }, 350);
-    idleHarvestTimer.unref();
-  };
-
   child.stderr?.setEncoding("utf8").on("data", (chunk: string) => {
     stderr = (stderr + chunk).slice(-4096);
-    // AGY's stream-json stdout is head-of-line blocked by an ACTIVE background `schedule` step,
-    // so it won't flush the final agent_response to stdout until the timer fires.
-    // However, AGY immediately prints this exact line to unbuffered stderr the instant the root
-    // agent finishes its reply and goes idle waiting for background tasks!
-    if (run.engine === "agy" && /root agent idle;\s*waiting for \d+ background task/i.test(stderr.slice(-300))) {
-      handleAgyIdleForBackgroundTasks();
-    }
   });
-  // Wait for the child to exit even if consuming stdout fails, so Claude's
-  // queue cannot start another process while this one is still alive.
+
+  let unreplayedUserMsgs = 0;
+  let replayCount = 0;
+  let stdinClosing = false;
+
+  const writeUserMessage = (text: string) => {
+    if (stdinClosing || !child.stdin || child.stdin.destroyed || child.stdin.writableEnded) {
+      throw new Error("RUN_CLOSING");
+    }
+    unreplayedUserMsgs += 1;
+    const line = JSON.stringify({ type: "user", message: { role: "user", content: text } });
+    child.stdin.write(`${line}\n`);
+  };
+
+  parser.onClaudeUserReplay = () => {
+    unreplayedUserMsgs = Math.max(0, unreplayedUserMsgs - 1);
+    replayCount += 1;
+    if (replayCount > 1) {
+      parser.resetClaudeTurnFlags();
+    }
+  };
+
+  parser.onClaudeResult = (isError: boolean) => {
+    if (isError || unreplayedUserMsgs <= 0) {
+      stdinClosing = true;
+      run.steerClosed = true;
+      run.steerHandler = undefined;
+      try {
+        child.stdin?.end();
+      } catch {
+        // ignore
+      }
+    } else {
+      parser.resetClaudeTurnFlags();
+    }
+  };
+
+  try {
+    writeUserMessage(prompt);
+    registerRunSteerHandler(run, async (followUpText: string) => {
+      writeUserMessage(followUpText);
+    });
+  } catch {
+    // spawn failure will surface via `closed`
+  }
+
   const output = readOutput(child, parser).then(() => undefined, cause => cause as Error);
   const [{ code, error }, outputError] = await Promise.all([closed, output]);
-  clearTimers();
+  stdinClosing = true;
+  run.steerClosed = true;
+  run.steerHandler = undefined;
   run.controller.signal.removeEventListener("abort", onParentAbort);
 
-  // Record accurate per-turn wall-clock duration for AGY (AGY's result.duration_seconds is cumulative across resumed turns)
-  if (run.engine === "agy") {
-    const turnMs = Date.now() - startedAtMs;
-    run.assistant.usage = { ...(run.assistant.usage || {}), durationMs: turnMs };
-    emit(run, { type: "usage", usage: run.assistant.usage });
+  const wallMs = Date.now() - startedAtMs;
+  const prevMs = run.assistant.usage?.durationMs ?? 0;
+  if (wallMs > prevMs) {
+    applyRunUsage(run, { durationMs: wallMs });
   }
-
-  if (outputError && !releasedForSchedule) throw outputError;
-  if (releasedForSchedule) {
-    // Ensure any adopted schedule tool step is finalized as done and message is never blank
-    if (run.assistant.tools) {
-      for (const t of run.assistant.tools) {
-        if (t.title.startsWith("schedule") && t.status === "running") {
-          t.status = "done";
-          emit(run, { type: "tool_event", tool: t });
-        }
-      }
-    }
-    if (!run.assistant.content.trim()) {
-      const note = `已接管后台定时巡检（${parser.adoptedScheduleSummary || "定时任务"}），到点将自动在当前对话汇报并推送通知。`;
-      run.assistant.content = note;
-      emit(run, { type: "text_delta", delta: note });
-    }
-    return { progressed: true, error: undefined, launchFailed: false };
-  }
+  if (outputError) throw outputError;
   return {
     progressed: parser.progressed,
-    error: error ? `Could not start ${run.engine}: ${(error as NodeJS.ErrnoException).code ?? "spawn failed"}` :
-      parser.failure || (code !== 0 ? stderr.trim() || `${run.engine} exited with status ${code ?? "unknown"}` : undefined),
+    error: error
+      ? `Could not start claude: ${(error as NodeJS.ErrnoException).code ?? "spawn failed"}`
+      : parser.failure || (code !== 0 ? stderr.trim() || `claude exited with status ${code ?? "unknown"}` : undefined),
     launchFailed: Boolean(error),
   };
 }
@@ -1004,24 +1298,36 @@ async function execute(run: Run) {
   try {
     const cwd = projectDirectory(run.user, run.projectPath);
     const thread = ownedThread(run.user.username, run.threadId);
-    const userMessage = thread.messages.at(-2);
+    const userMessage = thread.messages.findLast(m => m.role === "user");
     attachmentsFor(run.user, cwd, userMessage?.attachments);
     if (run.status === "queued") {
-      const assistant = thread.messages.find(message => message.id === run.assistant.id)!;
-      assistant.status = "running";
-      saveThread(thread);
+      const assistant = thread.messages.find(message => message.id === run.assistant.id);
+      if (assistant) {
+        assistant.status = "running";
+        saveThread(thread);
+      }
       setStatus(run, "running");
     }
     if (run.engine !== "codex" && process.platform === "darwin" && keychainPassword) {
       await launch("/usr/bin/security", ["unlock-keychain", "-p", keychainPassword,
         path.join(homedir(), "Library/Keychains/login.keychain-db")], cwd, run.controller.signal, true).closed;
     }
-    let result = await attempt(run, cwd, run.prompt, run.session);
-    // Do not repeat commands or other tool effects after a turn has begun.
-    if (run.engine === "codex" && run.session && result.error && !result.progressed && !result.launchFailed &&
-        !run.controller.signal.aborted) {
-      run.pendingSession = undefined;
-      result = await attempt(run, cwd, run.handoffPrompt);
+    const liveSink = liveSinkForRun(run);
+    let result: { progressed: boolean; error?: string; launchFailed: boolean };
+    if (run.engine === "codex") {
+      run.steerClosed = false;
+      result = await attemptCodexAppServer(launch, liveSink, cwd, run.prompt, run.session);
+      // Do not repeat commands or other tool effects after a turn has begun.
+      if (run.session && result.error && !result.progressed && !result.launchFailed &&
+          !run.controller.signal.aborted) {
+        run.pendingSession = undefined;
+        run.steerClosed = false;
+        result = await attemptCodexAppServer(launch, liveSink, cwd, run.handoffPrompt, undefined);
+      }
+    } else if (run.engine === "agy") {
+      result = await attemptAgyAcp(launch, liveSink, cwd, run.prompt, run.handoffPrompt, run.session);
+    } else {
+      result = await attemptClaudeStreamJson(run, cwd, run.prompt, run.session);
     }
     if (!run.controller.signal.aborted) finish(run, result.error ? "error" : "done", result.error);
   } catch (error) {

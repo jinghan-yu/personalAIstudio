@@ -2,6 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from "react";
 import {
   Bell,
   CalendarDays,
+  Check,
   ChevronDown,
   ChevronRight,
   Folder,
@@ -10,8 +11,10 @@ import {
   Gauge,
   LogOut,
   Moon,
+  Pencil,
   Pin,
   Plus,
+  RotateCcw,
   Search,
   Sparkles,
   Star,
@@ -33,15 +36,20 @@ interface SidebarProps {
   activeRunThreadIds: Set<string>;
   assistantPendingCount: number;
   darkMode: boolean;
+  prefsSyncTick?: number;
   onToggleTheme: () => void;
   onSelectProject: (projectPath: string) => void;
   onCreateProject: (name: string) => Promise<void>;
+  onRenameProject: (project: ProjectInfo) => void;
+  onDeleteProject: (project: ProjectInfo, initialDeleteFolder?: boolean) => void;
+  onRestoreProject: (project: ProjectInfo) => void;
   onSelectThread: (threadId: string) => void;
   onNewThread: (projectPath?: string) => void;
   onOpenAssistantChat: () => void;
   onOpenAssistantPanel: () => void;
   onOpenQuota: () => void;
   onTogglePin: (thread: ThreadSummary) => void;
+  onRenameThread: (threadId: string, nextTitle: string) => Promise<void>;
   onDeleteThread: (threadId: string) => void;
   onOpenNotify: () => void;
   onLogout: () => void;
@@ -58,15 +66,20 @@ export const Sidebar = React.memo(function Sidebar({
   activeRunThreadIds,
   assistantPendingCount,
   darkMode,
+  prefsSyncTick = 0,
   onToggleTheme,
   onSelectProject,
   onCreateProject,
+  onRenameProject,
+  onDeleteProject,
+  onRestoreProject,
   onSelectThread,
   onNewThread,
   onOpenAssistantChat,
   onOpenAssistantPanel,
   onOpenQuota,
   onTogglePin,
+  onRenameThread,
   onDeleteThread,
   onOpenNotify,
   onLogout,
@@ -78,7 +91,11 @@ export const Sidebar = React.memo(function Sidebar({
   const [projErr, setProjErr] = useState<string | null>(null);
   const [collapsedProjects, setCollapsedProjects] = useState<Record<string, boolean>>({});
   const [confirmDeleteId, setConfirmDeleteId] = useState<string | null>(null);
+  const [editingThreadId, setEditingThreadId] = useState<string | null>(null);
+  const [editingThreadTitle, setEditingThreadTitle] = useState("");
+  const [savingThreadRename, setSavingThreadRename] = useState(false);
   const [showOtherProjects, setShowOtherProjects] = useState(false);
+  const [showRemovedProjects, setShowRemovedProjects] = useState(false);
   const pendingFollowNameRef = useRef<string | null>(null);
 
   const followStorageKey = `rs_followed_projects_${user.username}`;
@@ -116,7 +133,7 @@ export const Sidebar = React.memo(function Sidebar({
     return () => {
       alive = false;
     };
-  }, [followStorageKey]);
+  }, [followStorageKey, prefsSyncTick]);
 
   const followedSet = useMemo(() => new Set(followedPaths), [followedPaths]);
 
@@ -145,7 +162,7 @@ export const Sidebar = React.memo(function Sidebar({
   useEffect(() => {
     const targetName = pendingFollowNameRef.current;
     if (!targetName) return;
-    const matched = projects.find((p) => p.name === targetName);
+    const matched = projects.find((p) => p.name === targetName || p.folderName === targetName);
     if (matched) {
       pendingFollowNameRef.current = null;
       if (!followedSet.has(matched.path)) {
@@ -163,7 +180,7 @@ export const Sidebar = React.memo(function Sidebar({
     return map;
   }, [threads]);
 
-  // Detect duplicate project folder names across multiple roots (e.g. research/mahjong vs wmz_workspace/mahjong)
+  // Detect duplicate project folder names across multiple roots (e.g. workspace/demo vs friend_workspace/demo)
   const duplicateNames = useMemo(() => {
     const counts = new Map<string, number>();
     for (const p of projects) {
@@ -212,27 +229,40 @@ export const Sidebar = React.memo(function Sidebar({
     return map;
   }, [filteredThreads]);
 
-  // Visible projects: only projects with conversations OR explicitly followed (or matching active search)
-  const { visibleProjects, hiddenProjects } = useMemo(() => {
+  // Visible projects: only active (non-hidden) projects with conversations OR explicitly followed (or matching active search)
+  const { visibleProjects, hiddenProjects, removedProjects } = useMemo(() => {
     const q = search.trim().toLowerCase();
+    const removed: ProjectInfo[] = [];
+    const activeOrdered: ProjectInfo[] = [];
+    for (const proj of orderedProjects) {
+      if (proj.hidden) removed.push(proj);
+      else activeOrdered.push(proj);
+    }
+
     if (q) {
-      const matched = orderedProjects.filter((proj) => {
+      const matched = activeOrdered.filter((proj) => {
         const hasMatchedThreads = (threadsByProject.get(proj.path)?.length || 0) > 0;
         const nameMatch =
-          proj.name.toLowerCase().includes(q) || proj.path.toLowerCase().includes(q);
+          proj.name.toLowerCase().includes(q) ||
+          (proj.folderName || "").toLowerCase().includes(q) ||
+          proj.path.toLowerCase().includes(q);
         return hasMatchedThreads || nameMatch;
       });
-      return { visibleProjects: matched, hiddenProjects: [] as ProjectInfo[] };
+      return {
+        visibleProjects: matched,
+        hiddenProjects: [] as ProjectInfo[],
+        removedProjects: [] as ProjectInfo[],
+      };
     }
     const visible: ProjectInfo[] = [];
     const hidden: ProjectInfo[] = [];
-    for (const proj of orderedProjects) {
+    for (const proj of activeOrdered) {
       const hasThreads = (totalThreadsByProject.get(proj.path) || 0) > 0;
       const isFollowed = followedSet.has(proj.path);
       if (hasThreads || isFollowed) visible.push(proj);
       else hidden.push(proj);
     }
-    return { visibleProjects: visible, hiddenProjects: hidden };
+    return { visibleProjects: visible, hiddenProjects: hidden, removedProjects: removed };
   }, [orderedProjects, threadsByProject, totalThreadsByProject, followedSet, search]);
 
   const handleCreateProject = async (e: React.FormEvent) => {
@@ -261,7 +291,30 @@ export const Sidebar = React.memo(function Sidebar({
       setConfirmDeleteId(null);
       onDeleteThread(threadId);
     } else {
+      setEditingThreadId(null);
       setConfirmDeleteId(threadId);
+    }
+  };
+
+  const startRenameThread = (e: React.MouseEvent, t: ThreadSummary) => {
+    e.stopPropagation();
+    setConfirmDeleteId(null);
+    setEditingThreadId(t.id);
+    setEditingThreadTitle(t.title);
+  };
+
+  const commitRenameThread = async (t: ThreadSummary) => {
+    const next = editingThreadTitle.trim();
+    if (!next || next === t.title) {
+      setEditingThreadId(null);
+      return;
+    }
+    setSavingThreadRename(true);
+    try {
+      await onRenameThread(t.id, next);
+      setEditingThreadId(null);
+    } finally {
+      setSavingThreadRename(false);
     }
   };
 
@@ -472,6 +525,7 @@ export const Sidebar = React.memo(function Sidebar({
                 <button
                   type="button"
                   onClick={() => onSelectProject(proj.path)}
+                  title={proj.hasAlias ? `${proj.name} (${proj.path})` : proj.path}
                   className="flex items-center gap-1.5 min-w-0 flex-1 text-left cursor-pointer"
                 >
                   {proj.isGit ? (
@@ -519,6 +573,34 @@ export const Sidebar = React.memo(function Sidebar({
 
                 <button
                   type="button"
+                  title={`重命名工作区 ${proj.name}`}
+                  onClick={(e) => {
+                    e.stopPropagation();
+                    onRenameProject(proj);
+                  }}
+                  className="p-1.5 lg:p-1 rounded-lg lg:rounded-md hover:bg-white/10 transition-all cursor-pointer shrink-0 opacity-60 lg:opacity-0 lg:group-hover:opacity-100"
+                  style={{ color: "var(--text-muted)" }}
+                >
+                  <Pencil className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
+                </button>
+
+                {!proj.isRoot && (
+                  <button
+                    type="button"
+                    title={`删除工作区 ${proj.name}`}
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      onDeleteProject(proj, false);
+                    }}
+                    className="p-1.5 lg:p-1 rounded-lg lg:rounded-md hover:bg-red-500/15 hover:text-red-400 transition-all cursor-pointer shrink-0 opacity-60 lg:opacity-0 lg:group-hover:opacity-100"
+                    style={{ color: "var(--text-muted)" }}
+                  >
+                    <Trash2 className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
+                  </button>
+                )}
+
+                <button
+                  type="button"
                   title={`在 ${proj.name} 中新建对话`}
                   onClick={(e) => {
                     e.stopPropagation();
@@ -548,10 +630,13 @@ export const Sidebar = React.memo(function Sidebar({
                       const active = t.id === activeThreadId;
                       const isRunning = Boolean(t.activeRunId) || activeRunThreadIds.has(t.id);
                       const confirming = confirmDeleteId === t.id;
+                      const editing = editingThreadId === t.id;
                       return (
                         <div
                           key={t.id}
-                          onClick={() => onSelectThread(t.id)}
+                          onClick={() => {
+                            if (!editing) onSelectThread(t.id);
+                          }}
                           className="group/item flex items-center gap-2.5 lg:gap-2 rounded-xl px-3 lg:px-2.5 py-2.5 lg:py-1.5 transition-colors cursor-pointer"
                           style={{
                             backgroundColor: active ? "var(--bg-surface)" : "transparent",
@@ -567,64 +652,129 @@ export const Sidebar = React.memo(function Sidebar({
                             )}
                           </div>
 
-                          <div className="min-w-0 flex-1">
-                            <div className="flex items-center gap-1">
-                              {t.pinned && <Pin className="w-3 h-3 lg:w-2.5 lg:h-2.5 shrink-0 text-amber-400" />}
-                              <span
-                                className="text-[14px] lg:text-[12.5px] font-medium truncate"
-                                style={{
-                                  color: active ? "var(--text-primary)" : "var(--text-secondary)",
+                          {editing ? (
+                            <form
+                              onSubmit={(e) => {
+                                e.preventDefault();
+                                void commitRenameThread(t);
+                              }}
+                              onClick={(e) => e.stopPropagation()}
+                              className="flex items-center gap-1 min-w-0 flex-1"
+                            >
+                              <input
+                                type="text"
+                                autoFocus
+                                maxLength={160}
+                                disabled={savingThreadRename}
+                                value={editingThreadTitle}
+                                onChange={(e) => setEditingThreadTitle(e.target.value)}
+                                onFocus={(e) => e.currentTarget.select()}
+                                onKeyDown={(e) => {
+                                  if (e.key === "Escape") {
+                                    e.preventDefault();
+                                    setEditingThreadId(null);
+                                  }
                                 }}
+                                className="min-w-0 flex-1 rounded-md px-2 py-0.5 text-[13px] lg:text-[12px] outline-none"
+                                style={{
+                                  backgroundColor: "var(--bg-surface-2)",
+                                  border: "1px solid var(--border-strong)",
+                                  color: "var(--text-primary)",
+                                }}
+                              />
+                              <button
+                                type="submit"
+                                disabled={savingThreadRename || !editingThreadTitle.trim()}
+                                title="保存名称"
+                                className="p-1 rounded-md bg-blue-600 hover:bg-blue-500 text-white cursor-pointer shrink-0 disabled:opacity-45"
                               >
-                                {t.title}
-                              </span>
-                            </div>
-                            {t.lastMessagePreview && (
-                              <div
-                                className="text-[12px] lg:text-[10.5px] truncate mt-0.5"
-                                style={{ color: "var(--text-muted)" }}
-                              >
-                                {t.lastMessagePreview}
-                              </div>
-                            )}
-                          </div>
-
-                          {/* Always reachable on mobile & active rows, hover reveal on desktop */}
-                          <div
-                            className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
-                              confirming || active
-                                ? "opacity-100"
-                                : "opacity-75 lg:opacity-0 lg:group-hover/item:opacity-100"
-                            }`}
-                          >
-                            {!confirming && (
+                                <Check className="w-3 h-3" />
+                              </button>
                               <button
                                 type="button"
-                                title={t.pinned ? "取消置顶" : "置顶"}
-                                onClick={(e) => {
-                                  e.stopPropagation();
-                                  onTogglePin(t);
-                                }}
-                                className="p-1 rounded-md hover:bg-white/10 cursor-pointer"
-                                style={{ color: t.pinned ? "#fbbf24" : "var(--text-muted)" }}
+                                disabled={savingThreadRename}
+                                onClick={() => setEditingThreadId(null)}
+                                title="取消"
+                                className="p-1 rounded-md hover:bg-white/10 cursor-pointer shrink-0"
+                                style={{ color: "var(--text-muted)" }}
                               >
-                                <Pin className="w-3 h-3" />
+                                <X className="w-3 h-3" />
                               </button>
-                            )}
-                            <button
-                              type="button"
-                              title={confirming ? "再次点击确认删除" : "删除对话"}
-                              onClick={(e) => requestDelete(e, t.id)}
-                              className={`rounded-md cursor-pointer transition-colors ${
-                                confirming
-                                  ? "px-1.5 py-0.5 text-[10.5px] font-medium bg-red-500 text-white"
-                                  : "p-1 hover:bg-red-500/15 hover:text-red-400"
-                              }`}
-                              style={confirming ? undefined : { color: "var(--text-muted)" }}
-                            >
-                              {confirming ? "确认删" : <Trash2 className="w-3 h-3" />}
-                            </button>
-                          </div>
+                            </form>
+                          ) : (
+                            <>
+                              <div className="min-w-0 flex-1">
+                                <div className="flex items-center gap-1">
+                                  {t.pinned && <Pin className="w-3 h-3 lg:w-2.5 lg:h-2.5 shrink-0 text-amber-400" />}
+                                  <span
+                                    onDoubleClick={(e) => startRenameThread(e, t)}
+                                    className="text-[14px] lg:text-[12.5px] font-medium truncate"
+                                    style={{
+                                      color: active ? "var(--text-primary)" : "var(--text-secondary)",
+                                    }}
+                                  >
+                                    {t.title}
+                                  </span>
+                                </div>
+                                {t.lastMessagePreview && (
+                                  <div
+                                    className="text-[12px] lg:text-[10.5px] truncate mt-0.5"
+                                    style={{ color: "var(--text-muted)" }}
+                                  >
+                                    {t.lastMessagePreview}
+                                  </div>
+                                )}
+                              </div>
+
+                              {/* Always reachable on mobile & active rows, hover reveal on desktop */}
+                              <div
+                                className={`flex items-center gap-0.5 shrink-0 transition-opacity ${
+                                  confirming || active
+                                    ? "opacity-100"
+                                    : "opacity-75 lg:opacity-0 lg:group-hover/item:opacity-100"
+                                }`}
+                              >
+                                {!confirming && (
+                                  <>
+                                    <button
+                                      type="button"
+                                      title="重命名对话"
+                                      onClick={(e) => startRenameThread(e, t)}
+                                      className="p-1 rounded-md hover:bg-white/10 cursor-pointer"
+                                      style={{ color: "var(--text-muted)" }}
+                                    >
+                                      <Pencil className="w-3 h-3" />
+                                    </button>
+                                    <button
+                                      type="button"
+                                      title={t.pinned ? "取消置顶" : "置顶"}
+                                      onClick={(e) => {
+                                        e.stopPropagation();
+                                        onTogglePin(t);
+                                      }}
+                                      className="p-1 rounded-md hover:bg-white/10 cursor-pointer"
+                                      style={{ color: t.pinned ? "#fbbf24" : "var(--text-muted)" }}
+                                    >
+                                      <Pin className="w-3 h-3" />
+                                    </button>
+                                  </>
+                                )}
+                                <button
+                                  type="button"
+                                  title={confirming ? "再次点击确认删除" : "删除对话"}
+                                  onClick={(e) => requestDelete(e, t.id)}
+                                  className={`rounded-md cursor-pointer transition-colors ${
+                                    confirming
+                                      ? "px-1.5 py-0.5 text-[10.5px] font-medium bg-red-500 text-white"
+                                      : "p-1 hover:bg-red-500/15 hover:text-red-400"
+                                  }`}
+                                  style={confirming ? undefined : { color: "var(--text-muted)" }}
+                                >
+                                  {confirming ? "确认删" : <Trash2 className="w-3 h-3" />}
+                                </button>
+                              </div>
+                            </>
+                          )}
                         </div>
                       );
                     })
@@ -705,6 +855,34 @@ export const Sidebar = React.memo(function Sidebar({
 
                       <button
                         type="button"
+                        title={`重命名工作区 ${proj.name}`}
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          onRenameProject(proj);
+                        }}
+                        className="p-1.5 lg:p-1 rounded-lg hover:bg-white/10 transition-colors cursor-pointer shrink-0"
+                        style={{ color: "var(--text-muted)" }}
+                      >
+                        <Pencil className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
+                      </button>
+
+                      {!proj.isRoot && (
+                        <button
+                          type="button"
+                          title={`删除工作区 ${proj.name}`}
+                          onClick={(e) => {
+                            e.stopPropagation();
+                            onDeleteProject(proj, false);
+                          }}
+                          className="p-1.5 lg:p-1 rounded-lg hover:bg-red-500/15 hover:text-red-400 transition-colors cursor-pointer shrink-0"
+                          style={{ color: "var(--text-muted)" }}
+                        >
+                          <Trash2 className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
+                        </button>
+                      )}
+
+                      <button
+                        type="button"
                         title={`在 ${proj.name} 中新建对话`}
                         onClick={(e) => {
                           e.stopPropagation();
@@ -718,6 +896,73 @@ export const Sidebar = React.memo(function Sidebar({
                     </div>
                   );
                 })}
+              </div>
+            )}
+          </div>
+        )}
+
+        {/* Quiet collapsible list for removed workspaces whose disk folders were kept */}
+        {!search.trim() && removedProjects.length > 0 && (
+          <div className="pt-1.5 mt-1.5" style={{ borderTop: "1px dashed var(--border-subtle)" }}>
+            <button
+              type="button"
+              onClick={() => setShowRemovedProjects((v) => !v)}
+              className="w-full flex items-center justify-between gap-2 rounded-xl lg:rounded-lg px-2.5 py-1.5 text-[12px] lg:text-[11px] hover:bg-white/6 transition-colors cursor-pointer"
+              style={{ color: "var(--text-muted)" }}
+            >
+              <span className="inline-flex items-center gap-1.5 truncate">
+                {showRemovedProjects ? (
+                  <ChevronDown className="w-3.5 h-3.5 shrink-0" />
+                ) : (
+                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                )}
+                <span>已移除工作区（保留文件夹）</span>
+              </span>
+              <span className="font-mono text-[10.5px] shrink-0">{removedProjects.length}</span>
+            </button>
+
+            {showRemovedProjects && (
+              <div className="mt-1 space-y-0.5 pl-1">
+                {removedProjects.map((proj) => (
+                  <div
+                    key={proj.path}
+                    className="flex items-center gap-1 rounded-xl lg:rounded-lg px-2 py-1.5 hover:bg-white/6 transition-colors"
+                  >
+                    <div
+                      title={proj.path}
+                      className="flex items-center gap-1.5 min-w-0 flex-1 opacity-65"
+                    >
+                      <Folder className="w-3.5 h-3.5 shrink-0" />
+                      <span className="text-[12.5px] lg:text-[11.5px] truncate">
+                        {proj.folderName || proj.name}
+                      </span>
+                    </div>
+                    <button
+                      type="button"
+                      title="恢复此工作区到侧边栏"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onRestoreProject(proj);
+                      }}
+                      className="p-1.5 lg:p-1 rounded-lg hover:bg-blue-500/15 hover:text-blue-400 transition-colors cursor-pointer shrink-0"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <RotateCcw className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
+                    </button>
+                    <button
+                      type="button"
+                      title="永久删除磁盘文件夹"
+                      onClick={(e) => {
+                        e.stopPropagation();
+                        onDeleteProject(proj, true);
+                      }}
+                      className="p-1.5 lg:p-1 rounded-lg hover:bg-red-500/15 hover:text-red-400 transition-colors cursor-pointer shrink-0"
+                      style={{ color: "var(--text-muted)" }}
+                    >
+                      <Trash2 className="w-3.5 h-3.5 lg:w-3 lg:h-3" />
+                    </button>
+                  </div>
+                ))}
               </div>
             )}
           </div>

@@ -55,6 +55,9 @@ interface ChatCanvasProps {
   selectedEffort: string;
   mode: RunMode;
   isStreaming: boolean;
+  canSteer?: boolean;
+  steeringBusy?: boolean;
+  activeRunEngine?: EngineId;
   uploading: boolean;
   pendingAttachments: Attachment[];
   onSelectProject: (projectPath: string) => void;
@@ -370,6 +373,18 @@ const MessageRow = React.memo(function MessageRow({
             )}
           </div>
         )}
+        {msg.midRun && (
+          <span
+            className="inline-flex items-center gap-1 rounded-full px-2 py-0.5 text-[10.5px] font-medium"
+            style={{
+              backgroundColor: "rgba(56, 189, 248, 0.14)",
+              border: "1px solid rgba(56, 189, 248, 0.3)",
+              color: "#38bdf8",
+            }}
+          >
+            <span>途中补充</span>
+          </span>
+        )}
         <div
           className="max-w-[86%] sm:max-w-[78%] min-w-0 rounded-2xl rounded-br-md px-4 py-2.5 text-[14.5px] leading-relaxed whitespace-pre-wrap break-words [overflow-wrap:anywhere]"
           style={{
@@ -521,6 +536,9 @@ export function ChatCanvas({
   selectedEffort,
   mode,
   isStreaming,
+  canSteer = false,
+  steeringBusy = false,
+  activeRunEngine,
   uploading,
   pendingAttachments,
   onSelectProject,
@@ -739,7 +757,8 @@ export function ChatCanvas({
 
   const submit = () => {
     const trimmed = input.trim();
-    if ((!trimmed && pendingAttachments.length === 0) || isStreaming) return;
+    if (!trimmed && pendingAttachments.length === 0) return;
+    if (isStreaming && (!canSteer || steeringBusy)) return;
     userScrolledUpRef.current = false;
     onSend(trimmed || "请查看我上传的附件并帮我分析。");
     setInput("");
@@ -1165,6 +1184,27 @@ export function ChatCanvas({
             </div>
           )}
 
+          {isStreaming && canSteer && (
+            <div
+              className="px-3.5 py-1.5 flex items-center justify-between gap-2 text-[11.5px]"
+              style={{
+                backgroundColor: "rgba(16, 185, 129, 0.08)",
+                borderBottom: "1px solid rgba(16, 185, 129, 0.2)",
+                color: "var(--text-secondary)",
+              }}
+            >
+              <span className="inline-flex items-center gap-1.5 min-w-0 truncate">
+                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse shrink-0" />
+                <span className="truncate">
+                  {ENGINE_META[activeRunEngine || selectedEngine].label} 正在执行 · 可直接发送消息途中补充或纠偏
+                </span>
+              </span>
+              <span className="hidden sm:inline text-[10.5px] shrink-0" style={{ color: "var(--text-muted)" }}>
+                原生实时注入
+              </span>
+            </div>
+          )}
+
           <textarea
             ref={textareaRef}
             rows={1}
@@ -1172,7 +1212,11 @@ export function ChatCanvas({
             onChange={(e) => setInput(e.target.value)}
             onKeyDown={handleKeyDown}
             onPaste={handlePaste}
-            placeholder={`在项目「${projectName}」中向 ${meta.label} 发送指令...`}
+            placeholder={
+              isStreaming && canSteer
+                ? `任务运行中，直接输入补充指令或纠偏（Enter 发送给正在执行的 ${ENGINE_META[activeRunEngine || selectedEngine].shortLabel}）...`
+                : `在项目「${projectName}」中向 ${meta.label} 发送指令...`
+            }
             className="w-full resize-none bg-transparent px-4 pt-3 pb-2 text-[16px] sm:text-[14px] leading-relaxed outline-none"
             style={{ color: "var(--text-primary)" }}
           />
@@ -1468,15 +1512,33 @@ export function ChatCanvas({
               </div>
 
               {isStreaming ? (
-                <button
-                  type="button"
-                  onClick={onStop}
-                  title="停止当前执行"
-                  className="shrink-0 inline-flex items-center gap-1.5 rounded-xl px-4 sm:px-3.5 py-1.5 text-[13.5px] sm:text-[12.5px] font-medium bg-red-500/90 hover:bg-red-500 active:scale-95 text-white transition-all cursor-pointer"
-                >
-                  <Square className="w-3.5 h-3.5 sm:w-3 sm:h-3 fill-current" />
-                  <span>停止</span>
-                </button>
+                <div className="shrink-0 flex items-center gap-1.5">
+                  <button
+                    type="button"
+                    onClick={onStop}
+                    title="停止当前执行"
+                    className="shrink-0 inline-flex items-center gap-1.5 rounded-xl px-3 sm:px-2.5 py-1.5 text-[13px] sm:text-[12px] font-medium bg-red-500/90 hover:bg-red-500 active:scale-95 text-white transition-all cursor-pointer"
+                  >
+                    <Square className="w-3.5 h-3.5 sm:w-3 sm:h-3 fill-current" />
+                    <span>停止</span>
+                  </button>
+                  {canSteer && (
+                    <button
+                      type="button"
+                      onClick={submit}
+                      disabled={steeringBusy || (!input.trim() && pendingAttachments.length === 0)}
+                      title="在不中断当前任务的前提下，实时向运行中的 CLI 发送补充指令"
+                      className="shrink-0 inline-flex items-center gap-1.5 rounded-xl px-3.5 sm:px-3 py-1.5 text-[13.5px] sm:text-[12.5px] font-medium bg-emerald-600 hover:bg-emerald-500 active:scale-95 disabled:opacity-35 text-white transition-all cursor-pointer"
+                    >
+                      {steeringBusy ? (
+                        <Loader2 className="w-3.5 h-3.5 animate-spin" />
+                      ) : (
+                        <Send className="w-3.5 h-3.5" />
+                      )}
+                      <span>插话</span>
+                    </button>
+                  )}
+                </div>
               ) : (
                 <button
                   type="button"

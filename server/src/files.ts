@@ -87,32 +87,216 @@ async function gitRoot(user: UserInfo, project: string) {
   return top;
 }
 
-function projectInfo(project: string, root: string, isRoot: boolean, isGit: boolean) {
-  return { id: project, name: path.basename(project) || project, path: project, root, isRoot, isGit };
+export interface ProjectListItem {
+  id: string;
+  name: string;
+  folderName: string;
+  hasAlias?: boolean;
+  hidden?: boolean;
+  path: string;
+  root: string;
+  isRoot: boolean;
+  isGit: boolean;
 }
 
-export async function projects(req: Request, res: Response) {
-  const projects = [];
-  for (const root of req.user.roots) {
-    fs.mkdirSync(workspacePath(req.user, root), { recursive: true });
-    projects.push(projectInfo(root, root, true, Boolean(await gitRoot(req.user, root))));
+export interface ProjectPrefsView {
+  projectAliases?: Record<string, string>;
+  hiddenProjects?: string[];
+}
+
+export function isGitRepoFast(project: string, root: string): boolean {
+  let cur = path.resolve(project);
+  const stop = path.resolve(root);
+  for (let depth = 0; depth < 8; depth++) {
+    if (fs.existsSync(path.join(cur, ".git"))) return true;
+    if (cur === stop) break;
+    const parent = path.dirname(cur);
+    if (parent === cur || !inside(stop, parent)) break;
+    cur = parent;
+  }
+  return false;
+}
+
+export function buildProjectInfo(
+  project: string,
+  root: string,
+  isRoot: boolean,
+  isGit: boolean,
+  prefs?: ProjectPrefsView
+): ProjectListItem {
+  const folderName = path.basename(project) || project;
+  const alias = prefs?.projectAliases?.[project]?.trim();
+  const hidden = !isRoot && Boolean(prefs?.hiddenProjects?.includes(project));
+  return {
+    id: project,
+    name: alias || folderName,
+    folderName,
+    ...(alias && alias !== folderName ? { hasAlias: true } : {}),
+    ...(hidden ? { hidden: true } : {}),
+    path: project,
+    root,
+    isRoot,
+    isGit,
+  };
+}
+
+export function listProjectsForUser(user: UserInfo, prefs?: ProjectPrefsView): ProjectListItem[] {
+  const list: ProjectListItem[] = [];
+  for (const root of user.roots) {
+    fs.mkdirSync(workspacePath(user, root), { recursive: true });
+    list.push(buildProjectInfo(root, root, true, isGitRepoFast(root, root), prefs));
     const children = fs.readdirSync(root, { withFileTypes: true });
     for (const child of children) {
       if (child.name.startsWith(".") || !child.isDirectory()) continue;
-      const project = projectChild(req.user, root, child.name);
-      projects.push(projectInfo(project, root, false, Boolean(await gitRoot(req.user, project))));
+      let project: string;
+      try {
+        project = projectChild(user, root, child.name);
+      } catch (error) {
+        if (error instanceof HttpError && error.status === 403) continue;
+        throw error;
+      }
+      list.push(buildProjectInfo(project, root, false, isGitRepoFast(project, root), prefs));
     }
   }
-  res.json({ projects });
+  return list;
+}
+
+export async function projects(req: Request, res: Response) {
+  res.json({ projects: listProjectsForUser(req.user) });
+}
+
+export function createProjectDir(user: UserInfo, nameVal: unknown, rootVal?: unknown) {
+  const name = safeName(nameVal, "name");
+  if (name === "." || name === ".git") throw new HttpError(400, "Invalid name");
+  const root = workspacePath(user, rootVal ?? user.roots[0], "root");
+  const project = projectChild(user, root, name);
+  fs.mkdirSync(project, { recursive: true });
+  return { project, root, isGit: isGitRepoFast(project, root) };
 }
 
 export function createProject(req: Request, res: Response) {
-  const name = safeName(req.body?.name, "name");
-  if (name === "." || name === ".git") throw new HttpError(400, "Invalid name");
-  const root = workspacePath(req.user, req.body?.root ?? req.user.roots[0], "root");
-  const project = projectChild(req.user, root, name);
-  fs.mkdirSync(project, { recursive: true });
-  res.json({ project: projectInfo(project, root, false, false) });
+  const { project, root, isGit } = createProjectDir(req.user, req.body?.name, req.body?.root);
+  res.json({ project: buildProjectInfo(project, root, false, isGit) });
+}
+
+const INVALID_FOLDER_CHARS_RE = /[\/\\\0$`"'&|;<>?*~\r\n\t]/;
+
+function validateFolderName(raw: unknown): string {
+  if (typeof raw !== "string") throw new HttpError(400, "文件夹名称无效");
+  const trimmed = raw.trim();
+  if (!trimmed || trimmed.length > 80) {
+    throw new HttpError(400, "文件夹名称不能为空且不能超过 80 个字符");
+  }
+  if (
+    trimmed === "." ||
+    trimmed === ".." ||
+    trimmed === ".git" ||
+    trimmed.startsWith(".") ||
+    trimmed.startsWith("-") ||
+    trimmed.includes("..") ||
+    INVALID_FOLDER_CHARS_RE.test(trimmed)
+  ) {
+    throw new HttpError(400, "文件夹名称不能以点或短横线开头，且不能包含路径分隔符或特殊 Shell 字符");
+  }
+  return trimmed;
+}
+
+export function findDirectChildProjectRoot(user: UserInfo, targetPath: string): string | undefined {
+  const resolved = path.resolve(targetPath);
+  for (const root of user.roots) {
+    const resolvedRoot = path.resolve(root);
+    if (resolved !== resolvedRoot && path.dirname(resolved) === resolvedRoot) {
+      return root;
+    }
+  }
+  return undefined;
+}
+
+export function renameProjectDir(user: UserInfo, projectPathVal: unknown, newFolderNameVal: unknown) {
+  const oldPath = projectDirectory(user, projectPathVal);
+  const root = findDirectChildProjectRoot(user, oldPath);
+  if (!root) {
+    throw new HttpError(400, "根目录或嵌套子目录不支持重命名磁盘文件夹，请改用仅修改显示名称");
+  }
+  const lstat = fs.lstatSync(oldPath, { throwIfNoEntry: false });
+  if (!lstat || !lstat.isDirectory() || lstat.isSymbolicLink()) {
+    throw new HttpError(400, "仅支持重命名普通工作区文件夹（不支持符号链接）");
+  }
+  const newFolderName = validateFolderName(newFolderNameVal);
+  const newPath = projectChild(user, root, newFolderName);
+  if (newPath === oldPath) {
+    return { oldPath, newPath, root, isGit: isGitRepoFast(newPath, root), renamed: false };
+  }
+  const caseOnlyRename = newPath.toLowerCase() === oldPath.toLowerCase();
+  if (!caseOnlyRename && fs.existsSync(newPath)) {
+    throw new HttpError(409, `目标文件夹「${newFolderName}」已存在`);
+  }
+  if (caseOnlyRename) {
+    const tmpPath = projectChild(user, root, `.rs-rename-${Date.now()}-${randomBytes(4).toString("hex")}`);
+    fs.renameSync(oldPath, tmpPath);
+    try {
+      fs.renameSync(tmpPath, newPath);
+    } catch (err) {
+      try {
+        fs.renameSync(tmpPath, oldPath);
+      } catch {
+        // ignore rollback error
+      }
+      throw err;
+    }
+  } else {
+    fs.renameSync(oldPath, newPath);
+  }
+  return { oldPath, newPath, root, isGit: isGitRepoFast(newPath, root), renamed: true };
+}
+
+export async function removeProjectDir(
+  user: UserInfo,
+  projectPathVal: unknown,
+  confirmNameVal: unknown
+) {
+  const targetPath = projectDirectory(user, projectPathVal);
+  const root = findDirectChildProjectRoot(user, targetPath);
+  if (!root) {
+    throw new HttpError(400, "不能删除根目录或非直接子目录工作区");
+  }
+  const lstat = fs.lstatSync(targetPath, { throwIfNoEntry: false });
+  if (!lstat || !lstat.isDirectory() || lstat.isSymbolicLink()) {
+    throw new HttpError(400, "仅支持删除普通工作区目录（不支持符号链接）");
+  }
+  const folderName = path.basename(targetPath);
+  if (typeof confirmNameVal !== "string" || confirmNameVal.trim() !== folderName) {
+    throw new HttpError(400, `请输入准确的文件夹名称「${folderName}」以确认删除`);
+  }
+  const realRoot = fs.realpathSync(root);
+  const realTarget = fs.realpathSync(targetPath);
+  if (realTarget === realRoot || !inside(realRoot, realTarget) || path.dirname(realTarget) !== realRoot) {
+    throw denied();
+  }
+
+  // If this folder is a git worktree (.git is a regular file), detach cleanly via git worktree remove first
+  const dotGitPath = path.join(targetPath, ".git");
+  const dotGitStat = fs.lstatSync(dotGitPath, { throwIfNoEntry: false });
+  if (dotGitStat?.isFile()) {
+    try {
+      const text = fs.readFileSync(dotGitPath, "utf8");
+      const m = /^gitdir:\s*(.+)$/m.exec(text);
+      if (m) {
+        const gitDir = path.resolve(targetPath, m[1].trim());
+        const mainGitDir = path.resolve(gitDir, "..", "..");
+        if (fs.existsSync(mainGitDir)) {
+          await git(path.dirname(mainGitDir), ["worktree", "remove", "--force", targetPath]).catch(() => {});
+        }
+      }
+    } catch {
+      // fall back to fs.rmSync below
+    }
+  }
+
+  if (fs.existsSync(targetPath)) {
+    fs.rmSync(targetPath, { recursive: true, force: false });
+  }
+  return { projectPath: targetPath, root, folderName };
 }
 
 const mimeTypes: Record<string, string> = {
@@ -218,12 +402,26 @@ export async function raw(req: Request, res: Response) {
         }
       : {}),
   });
-  if (!size || req.method === "HEAD") {
-    await handle.close();
-    res.end();
+  if (!size || req.method === "HEAD" || res.destroyed || res.writableEnded) {
+    await handle.close().catch(() => {});
+    if (!res.destroyed && !res.writableEnded) res.end();
     return;
   }
-  await pipeline(handle.createReadStream({ end: size - 1 }), res);
+  try {
+    await pipeline(handle.createReadStream({ end: size - 1 }), res);
+  } catch (error) {
+    const code = (error as NodeJS.ErrnoException)?.code;
+    if (
+      code !== "ERR_STREAM_PREMATURE_CLOSE" &&
+      code !== "ERR_STREAM_UNABLE_TO_PIPE" &&
+      code !== "ECONNRESET" &&
+      code !== "EPIPE"
+    ) {
+      throw error;
+    }
+  } finally {
+    await handle.close().catch(() => {});
+  }
 }
 
 export function upload(req: Request, res: Response) {

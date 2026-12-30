@@ -45,6 +45,7 @@ export interface Message {
   usage?: MessageUsage;
   status?: "queued" | "running" | "done" | "error" | "aborted";
   error?: string;
+  midRun?: boolean;
   createdAt: string; // ISO string
 }
 
@@ -83,12 +84,15 @@ export const isEngine = (value: unknown): value is EngineId =>
 export type RunStatus = NonNullable<Message["status"]>;
 export type Mode = "auto" | "plan";
 export type RunEvent =
-  | { type: "status"; status: RunStatus; engine: EngineId }
-  | { type: "text_delta" | "thinking_delta"; delta: string }
-  | { type: "tool_event"; tool: ToolEvent }
-  | { type: "usage"; usage: MessageUsage }
-  | { type: "done"; message: Message }
-  | { type: "error"; error: string };
+  | { type: "snapshot"; message: Message; priorMessages?: Message[] }
+  | { type: "status"; status: RunStatus; engine: EngineId; messageId?: string }
+  | { type: "text_delta" | "thinking_delta"; delta: string; messageId?: string }
+  | { type: "tool_event"; tool: ToolEvent; messageId?: string }
+  | { type: "usage"; usage: MessageUsage; messageId?: string }
+  | { type: "user_injected"; userMessage: Message; beforeMessageId: string }
+  | { type: "turn_split"; sealedMessage: Message; userMessage: Message; assistantMessage: Message }
+  | { type: "done"; message: Message; priorMessages?: Message[] }
+  | { type: "error"; error: string; messageId?: string };
 
 export class HttpError extends Error {
   constructor(public status: number, message: string) {

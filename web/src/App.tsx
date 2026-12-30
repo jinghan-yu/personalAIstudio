@@ -10,6 +10,7 @@ import { QuotaModal } from "./components/QuotaModal";
 import { Sidebar } from "./components/Sidebar";
 import { ThreadPatrolModal } from "./components/ThreadPatrolModal";
 import { TopBar } from "./components/TopBar";
+import { WorkspaceActionModal } from "./components/WorkspaceActionModal";
 import { safeDownloadFile } from "./lib/download";
 import type {
   ActiveRunInfo,
@@ -73,9 +74,18 @@ export function App() {
 
   // Streaming / Active Run state
   const [currentRunId, setCurrentRunId] = useState<string | null>(null);
+  const [steeringBusy, setSteeringBusy] = useState(false);
   const [activeRuns, setActiveRuns] = useState<ActiveRunInfo[]>([]);
   const streamCloseRef = useRef<(() => void) | null>(null);
   const touchStartRef = useRef<{ x: number; y: number } | null>(null);
+
+  // Workspace rename/delete modal & sidebar prefs sync tick
+  const [workspaceModal, setWorkspaceModal] = useState<{
+    mode: "rename" | "delete";
+    project: ProjectInfo;
+    initialDeleteFolder?: boolean;
+  } | null>(null);
+  const [prefsSyncTick, setPrefsSyncTick] = useState(0);
 
   // Attachments
   const [pendingAttachments, setPendingAttachments] = useState<Attachment[]>([]);
@@ -297,10 +307,11 @@ export function App() {
         const preferred =
           res.projects.find((p) => p.isRoot)?.path ||
           user.roots[0] ||
+          res.projects.find((p) => !p.hidden)?.path ||
           res.projects[0]?.path ||
           "";
         setSelectedProjectPath((prev) =>
-          prev && res.projects.some((p) => p.path === prev) ? prev : preferred
+          prev && res.projects.some((p) => p.path === prev && !p.hidden) ? prev : preferred
         );
       } catch {
         // ignore
@@ -324,15 +335,16 @@ export function App() {
   }, []);
 
   const attachStream = useCallback(
-    (runId: string, assistantMessageId: string, projPath: string) => {
+    (runId: string, assistantMessageId: string, projPath: string, threadId?: string) => {
       streamCloseRef.current?.();
       setCurrentRunId(runId);
 
-      // Batch & throttle high-frequency SSE chunks (90ms) so reconnect burst replays (100+ events)
+      // Batch & throttle high-frequency SSE chunks (120ms) so reconnect burst replays
       // collapse into a single React/Markdown render instead of freezing iOS WebKit's main thread.
       const pendingEvents: StreamEvent[] = [];
       let flushTimer: number | null = null;
       let disposed = false;
+      let currentAsstId = assistantMessageId;
 
       const flush = () => {
         flushTimer = null;
@@ -346,47 +358,106 @@ export function App() {
         }
 
         setActiveThread((prev) => {
-          if (!prev) return prev;
+          if (!prev || (threadId && prev.id !== threadId)) return prev;
           const msgs = [...prev.messages];
-          let idx = msgs.findIndex((m) => m.id === assistantMessageId);
-          if (idx === -1 && msgs.length > 0 && msgs[msgs.length - 1].role === "assistant") {
-            idx = msgs.length - 1;
-          }
-          if (idx === -1) return prev;
 
-          let cur: Message = { ...msgs[idx] };
-          let tools: ToolEvent[] | undefined = cur.tools ? [...cur.tools] : undefined;
+          const findTargetIdx = (targetId?: string) => {
+            const lookup = targetId || currentAsstId;
+            if (lookup) {
+              const found = msgs.findIndex((m) => m.id === lookup);
+              if (found !== -1) return found;
+            }
+            for (let i = msgs.length - 1; i >= 0; i--) {
+              if (msgs[i].role === "assistant") return i;
+            }
+            return -1;
+          };
+
+          const upsertById = (msg: Message) => {
+            const i = msgs.findIndex((m) => m.id === msg.id);
+            if (i >= 0) msgs[i] = { ...msg };
+          };
 
           for (const ev of batch) {
-            if (ev.type === "status") {
-              cur.status = ev.status;
-              cur.engine = ev.engine;
+            if (ev.type === "snapshot") {
+              if (ev.priorMessages) {
+                for (const pm of ev.priorMessages) upsertById(pm);
+              }
+              const idx = findTargetIdx(ev.message.id);
+              if (idx >= 0) msgs[idx] = { ...ev.message };
+              else msgs.push({ ...ev.message });
+              currentAsstId = ev.message.id;
+            } else if (ev.type === "user_injected") {
+              if (!msgs.some((m) => m.id === ev.userMessage.id)) {
+                const beforeIdx = msgs.findIndex((m) => m.id === ev.beforeMessageId);
+                if (beforeIdx >= 0) msgs.splice(beforeIdx, 0, ev.userMessage);
+                else msgs.push(ev.userMessage);
+              }
+            } else if (ev.type === "turn_split") {
+              upsertById(ev.sealedMessage);
+              if (!msgs.some((m) => m.id === ev.userMessage.id)) {
+                msgs.push(ev.userMessage);
+              }
+              const nextIdx = msgs.findIndex((m) => m.id === ev.assistantMessage.id);
+              if (nextIdx >= 0) msgs[nextIdx] = { ...ev.assistantMessage };
+              else msgs.push({ ...ev.assistantMessage });
+              currentAsstId = ev.assistantMessage.id;
+            } else if (ev.type === "status") {
+              const idx = findTargetIdx(ev.messageId);
+              if (idx >= 0) {
+                msgs[idx] = { ...msgs[idx], status: ev.status, engine: ev.engine };
+              }
             } else if (ev.type === "text_delta") {
-              cur.content = (cur.content || "") + ev.delta;
-              if (cur.status === "queued") cur.status = "running";
+              const idx = findTargetIdx(ev.messageId);
+              if (idx >= 0) {
+                const cur = msgs[idx];
+                msgs[idx] = {
+                  ...cur,
+                  content: (cur.content || "") + ev.delta,
+                  status: cur.status === "queued" ? "running" : cur.status,
+                };
+              }
             } else if (ev.type === "thinking_delta") {
-              cur.thinking = (cur.thinking || "") + ev.delta;
-              if (cur.status === "queued") cur.status = "running";
+              const idx = findTargetIdx(ev.messageId);
+              if (idx >= 0) {
+                const cur = msgs[idx];
+                msgs[idx] = {
+                  ...cur,
+                  thinking: (cur.thinking || "") + ev.delta,
+                  status: cur.status === "queued" ? "running" : cur.status,
+                };
+              }
             } else if (ev.type === "tool_event") {
-              if (!tools) tools = [];
-              const existingIdx = tools.findIndex((t) => t.id === ev.tool.id);
-              if (existingIdx >= 0) tools[existingIdx] = ev.tool;
-              else tools.push(ev.tool);
+              const idx = findTargetIdx(ev.messageId);
+              if (idx >= 0) {
+                const cur = msgs[idx];
+                const tools: ToolEvent[] = cur.tools ? [...cur.tools] : [];
+                const existingIdx = tools.findIndex((t) => t.id === ev.tool.id);
+                if (existingIdx >= 0) tools[existingIdx] = ev.tool;
+                else tools.push(ev.tool);
+                msgs[idx] = { ...cur, tools };
+              }
             } else if (ev.type === "usage") {
-              cur.usage = { ...(cur.usage || {}), ...ev.usage };
+              const idx = findTargetIdx(ev.messageId);
+              if (idx >= 0) {
+                const cur = msgs[idx];
+                msgs[idx] = { ...cur, usage: { ...(cur.usage || {}), ...ev.usage } };
+              }
             } else if (ev.type === "done") {
-              cur = ev.message;
-              tools = ev.message.tools;
+              if (ev.priorMessages) {
+                for (const pm of ev.priorMessages) upsertById(pm);
+              }
+              const idx = findTargetIdx(ev.message.id);
+              if (idx >= 0) msgs[idx] = { ...ev.message };
+              else msgs.push({ ...ev.message });
             } else if (ev.type === "error") {
-              cur.status = "error";
-              cur.error = ev.error;
+              const idx = findTargetIdx(ev.messageId);
+              if (idx >= 0) {
+                msgs[idx] = { ...msgs[idx], status: "error", error: ev.error };
+              }
             }
           }
 
-          if (tools !== undefined && cur.tools !== tools) {
-            cur.tools = tools;
-          }
-          msgs[idx] = cur;
           return { ...prev, messages: msgs };
         });
 
@@ -484,7 +555,7 @@ export function App() {
             setActiveThread(full.thread);
             const lastAsst = [...full.thread.messages].reverse().find((m) => m.role === "assistant");
             if (lastAsst) {
-              attachStream(runForOpen.runId, lastAsst.id, full.thread.projectPath);
+              attachStream(runForOpen.runId, lastAsst.id, full.thread.projectPath, full.thread.id);
             }
           } catch {
             // ignore
@@ -564,7 +635,7 @@ export function App() {
             .reverse()
             .find((m) => m.role === "assistant");
           if (lastAssistant) {
-            attachStream(res.activeRun.runId, lastAssistant.id, res.thread.projectPath);
+            attachStream(res.activeRun.runId, lastAssistant.id, res.thread.projectPath, res.thread.id);
           }
         }
       } catch {
@@ -661,7 +732,140 @@ export function App() {
   const handleCreateProject = async (name: string) => {
     const res = await api.createProject(name);
     await refreshProjects();
+    setPrefsSyncTick((t) => t + 1);
     handleSelectProject(res.project.path);
+  };
+
+  const handleRenameProject = async (payload: {
+    projectPath: string;
+    name: string;
+    renameFolder: boolean;
+    folderName?: string;
+  }) => {
+    const res = await api.renameProject(payload);
+    if (res.renamedFolder && res.oldPath !== res.newPath) {
+      const oldPrefix = res.oldPath.endsWith("/") ? res.oldPath : `${res.oldPath}/`;
+      const remap = (p: string) =>
+        p === res.oldPath ? res.newPath : p.startsWith(oldPrefix) ? res.newPath + p.slice(res.oldPath.length) : p;
+
+      setSelectedProjectPath((prev) => remap(prev));
+      setActiveThread((prev) => {
+        if (!prev) return prev;
+        const nextProj = remap(prev.projectPath);
+        if (nextProj === prev.projectPath) return prev;
+        const updatedMsgs = prev.messages.map((m) =>
+          m.attachments?.length
+            ? {
+                ...m,
+                attachments: m.attachments.map((att) => {
+                  const nextAttPath = remap(att.path);
+                  return nextAttPath === att.path
+                    ? att
+                    : {
+                        ...att,
+                        path: nextAttPath,
+                        url: `/api/files/raw?path=${encodeURIComponent(nextAttPath)}`,
+                      };
+                }),
+              }
+            : m
+        );
+        return { ...prev, projectPath: nextProj, messages: updatedMsgs };
+      });
+    }
+    await refreshProjects();
+    setPrefsSyncTick((t) => t + 1);
+    void refreshThreads();
+    void refreshSchedules();
+  };
+
+  const handleDeleteProject = async (payload: {
+    projectPath: string;
+    deleteFolder: boolean;
+    confirmName?: string;
+  }) => {
+    const res = await api.deleteProject(payload);
+    const deletedIds = new Set(res.deletedThreadIds || []);
+
+    const activeProj = activeThreadRef.current?.projectPath || "";
+    const delPrefix = res.projectPath.endsWith("/") ? res.projectPath : `${res.projectPath}/`;
+    const activeAffected =
+      Boolean(activeThreadRef.current && deletedIds.has(activeThreadRef.current.id)) ||
+      activeProj === res.projectPath ||
+      activeProj.startsWith(delPrefix);
+    if (activeAffected) {
+      streamCloseRef.current?.();
+      setCurrentRunId(null);
+      setActiveThread(null);
+    }
+
+    const list = await api.listProjects().catch(() => null);
+    if (list) {
+      setProjects(list.projects);
+      if (selectedProjectPath === res.projectPath || selectedProjectPath.startsWith(delPrefix)) {
+        const fallback =
+          list.projects.find((p) => p.isRoot)?.path ||
+          user?.roots?.[0] ||
+          list.projects.find((p) => !p.hidden)?.path ||
+          "";
+        setSelectedProjectPath(fallback);
+      }
+    } else {
+      await refreshProjects();
+    }
+    setPrefsSyncTick((t) => t + 1);
+    void refreshThreads();
+    void refreshActiveRuns();
+    void refreshSchedules();
+  };
+
+  const handleRestoreProject = async (proj: ProjectInfo) => {
+    try {
+      await api.restoreProject(proj.path);
+      await refreshProjects();
+      setPrefsSyncTick((t) => t + 1);
+      handleSelectProject(proj.path);
+    } catch (err) {
+      alert(err instanceof Error ? err.message : "恢复工作区失败");
+    }
+  };
+
+  const handleRenameThread = async (threadId: string, nextTitle: string) => {
+    const trimmed = nextTitle.trim().slice(0, 160);
+    if (!trimmed) return;
+    const prevSummary = threads.find((t) => t.id === threadId);
+    const prevTitle = prevSummary?.title ?? activeThreadRef.current?.title ?? "";
+    if (trimmed === prevTitle) return;
+
+    setThreads((prev) => prev.map((x) => (x.id === threadId ? { ...x, title: trimmed } : x)));
+    if (activeThreadRef.current?.id === threadId) {
+      setActiveThread((prev) => (prev && prev.id === threadId ? { ...prev, title: trimmed } : prev));
+    }
+
+    try {
+      const res = await api.updateThread(threadId, { title: trimmed });
+      const finalTitle = res.title || res.thread?.title || trimmed;
+      const updatedAt = res.updatedAt || res.thread?.updatedAt;
+      if (activeThreadRef.current?.id === threadId) {
+        setActiveThread((prev) =>
+          prev && prev.id === threadId
+            ? { ...prev, title: finalTitle, ...(updatedAt ? { updatedAt } : {}) }
+            : prev
+        );
+      }
+      void refreshThreads();
+    } catch (err) {
+      setThreads((prev) =>
+        prev.map((x) => (x.id === threadId ? { ...x, title: prevTitle } : x))
+      );
+      if (activeThreadRef.current?.id === threadId) {
+        setActiveThread((prev) =>
+          prev && prev.id === threadId ? { ...prev, title: prevTitle } : prev
+        );
+      }
+      alert(err instanceof Error ? err.message : "重命名对话失败");
+      void refreshThreads();
+    }
   };
 
   const handleCreateWorktree = async (projectPath: string, branchName: string) => {
@@ -755,8 +959,85 @@ export function App() {
     }
   };
 
+  const activeRunInfo = useMemo(() => {
+    if (!activeThread) return null;
+    return activeRuns.find((r) => r.threadId === activeThread.id) || null;
+  }, [activeRuns, activeThread]);
+
+  const activeThreadRunId = useMemo(() => {
+    if (currentRunId) return currentRunId;
+    return activeRunInfo?.runId || null;
+  }, [currentRunId, activeRunInfo]);
+
+  const activeRunEngine: EngineId =
+    activeRunInfo?.engine || activeThread?.engine || selectedEngine;
+
   const handleSend = async (text: string) => {
     if (!selectedProjectPath) return;
+    const isMidRun = Boolean(activeThreadRunId && activeThread);
+
+    if (isMidRun && activeThread) {
+      const attachments = pendingAttachments;
+      setPendingAttachments([]);
+      setSteeringBusy(true);
+      try {
+        const eng = activeRunEngine;
+        const currentModel = selectedModels[eng];
+        const currentEffort = selectedEfforts[eng];
+        const res = await api.sendMessage(activeThread.id, {
+          content: text,
+          engine: eng,
+          attachments,
+          mode,
+          model: currentModel,
+          effort: currentEffort || undefined,
+        });
+
+        setActiveThread((prev) => {
+          if (!prev || prev.id !== activeThread.id) return prev;
+          const msgs = [...prev.messages];
+          if (res.steered) {
+            if (res.splitFromMessageId) {
+              const sIdx = msgs.findIndex((m) => m.id === res.splitFromMessageId);
+              if (sIdx >= 0 && msgs[sIdx].status === "running") {
+                msgs[sIdx] = { ...msgs[sIdx], status: "done" };
+              }
+              if (!msgs.some((m) => m.id === res.userMessage.id)) {
+                msgs.push(res.userMessage);
+              }
+              if (!msgs.some((m) => m.id === res.assistantMessage.id)) {
+                msgs.push(res.assistantMessage);
+              }
+            } else if (!msgs.some((m) => m.id === res.userMessage.id)) {
+              const aIdx = msgs.findIndex((m) => m.id === res.assistantMessage.id);
+              if (aIdx >= 0) msgs.splice(aIdx, 0, res.userMessage);
+              else msgs.push(res.userMessage);
+            }
+          } else {
+            if (!msgs.some((m) => m.id === res.userMessage.id)) msgs.push(res.userMessage);
+            if (!msgs.some((m) => m.id === res.assistantMessage.id)) msgs.push(res.assistantMessage);
+          }
+          return {
+            ...prev,
+            updatedAt: res.userMessage.createdAt,
+            messages: msgs,
+          };
+        });
+
+        if (!res.steered || !currentRunIdRef.current) {
+          attachStream(res.runId, res.assistantMessage.id, activeThread.projectPath, activeThread.id);
+        }
+        refreshThreads();
+        refreshActiveRuns();
+      } catch (err) {
+        setPendingAttachments(attachments);
+        alert(err instanceof Error ? err.message : "途中发送失败");
+      } finally {
+        setSteeringBusy(false);
+      }
+      return;
+    }
+
     try {
       let thread = activeThread;
       if (!thread) {
@@ -792,19 +1073,13 @@ export function App() {
         };
       });
 
-      attachStream(res.runId, res.assistantMessage.id, selectedProjectPath);
+      attachStream(res.runId, res.assistantMessage.id, selectedProjectPath, thread.id);
       refreshThreads();
       refreshActiveRuns();
     } catch (err) {
       alert(err instanceof Error ? err.message : "发送失败");
     }
   };
-
-  const activeThreadRunId = useMemo(() => {
-    if (currentRunId) return currentRunId;
-    if (!activeThread) return null;
-    return activeRuns.find((r) => r.threadId === activeThread.id)?.runId || null;
-  }, [currentRunId, activeRuns, activeThread]);
 
   const handleStop = async () => {
     const targetRunId = activeThreadRunId;
@@ -858,6 +1133,11 @@ export function App() {
         ? schedules.find((s) => s.threadId === activeThread.id && s.kind === "ai") || null
         : null,
     [schedules, activeThread]
+  );
+
+  const visibleSelectableProjects = useMemo(
+    () => projects.filter((p) => !p.hidden),
+    [projects]
   );
 
   const selectedProjectName = useMemo(() => {
@@ -917,9 +1197,19 @@ export function App() {
       activeRunThreadIds={activeRunThreadIds}
       assistantPendingCount={assistantPendingCount}
       darkMode={darkMode}
+      prefsSyncTick={prefsSyncTick}
       onToggleTheme={() => setDarkMode((d) => !d)}
       onSelectProject={handleSelectProject}
       onCreateProject={handleCreateProject}
+      onRenameProject={(proj) => {
+        setMobileSidebarOpen(false);
+        setWorkspaceModal({ mode: "rename", project: proj });
+      }}
+      onDeleteProject={(proj, initialDeleteFolder = false) => {
+        setMobileSidebarOpen(false);
+        setWorkspaceModal({ mode: "delete", project: proj, initialDeleteFolder });
+      }}
+      onRestoreProject={handleRestoreProject}
       onSelectThread={handleSelectThread}
       onNewThread={handleNewThread}
       onOpenAssistantChat={handleOpenAssistantChat}
@@ -930,6 +1220,7 @@ export function App() {
         refreshEnginesMeta(true);
       }}
       onTogglePin={handleTogglePin}
+      onRenameThread={handleRenameThread}
       onDeleteThread={handleDeleteThread}
       onOpenNotify={() => {
         setMobileSidebarOpen(false);
@@ -979,6 +1270,7 @@ export function App() {
       <main className="flex-1 min-w-0 h-full flex flex-col overflow-hidden">
         <TopBar
           projectName={selectedProjectName}
+          activeThreadId={activeThread?.id || null}
           threadTitle={activeThread?.title || "新对话"}
           selectedEngine={selectedEngine}
           health={health}
@@ -996,6 +1288,11 @@ export function App() {
           }}
           onOpenThreadPatrol={() => setThreadPatrolOpen(true)}
           onOpenAssistantPanel={handleOpenAssistantPanel}
+          onRenameActiveThread={
+            activeThread
+              ? (nextTitle) => handleRenameThread(activeThread.id, nextTitle)
+              : undefined
+          }
           onDeleteActiveThread={() => {
             if (activeThread) handleDeleteThread(activeThread.id);
           }}
@@ -1009,7 +1306,7 @@ export function App() {
         <ChatCanvas
           threadId={activeThread?.id || null}
           threadTitle={activeThread?.title}
-          projects={projects}
+          projects={visibleSelectableProjects}
           selectedProjectPath={selectedProjectPath}
           projectName={selectedProjectName}
           messages={activeThread?.messages || []}
@@ -1019,6 +1316,9 @@ export function App() {
           selectedEffort={selectedEfforts[selectedEngine] || ""}
           mode={mode}
           isStreaming={Boolean(activeThreadRunId)}
+          canSteer={Boolean(activeThreadRunId && activeThread && activeRunInfo?.supportsMidRun !== false)}
+          steeringBusy={steeringBusy}
+          activeRunEngine={activeRunEngine}
           uploading={uploading}
           pendingAttachments={pendingAttachments}
           onSelectProject={handleSelectProject}
@@ -1175,6 +1475,23 @@ export function App() {
         </div>
       )}
 
+      {workspaceModal && (
+        <WorkspaceActionModal
+          mode={workspaceModal.mode}
+          project={workspaceModal.project}
+          threadCount={
+            threads.filter((t) => {
+              const base = workspaceModal.project.path;
+              const prefix = base.endsWith("/") ? base : `${base}/`;
+              return t.projectPath === base || t.projectPath.startsWith(prefix);
+            }).length
+          }
+          initialDeleteFolder={workspaceModal.initialDeleteFolder}
+          onRename={handleRenameProject}
+          onDelete={handleDeleteProject}
+          onClose={() => setWorkspaceModal(null)}
+        />
+      )}
       {notifyOpen && <NotifyModal onClose={() => setNotifyOpen(false)} />}
       {quotaOpen && (
         <QuotaModal

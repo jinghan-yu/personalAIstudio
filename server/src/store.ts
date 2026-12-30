@@ -5,8 +5,16 @@ import { dataDir } from "./config";
 import { HttpError, Thread, ThreadSummary } from "./types";
 
 const filename = path.join(dataDir, "threads.json");
+const MAX_TOOL_TITLE = 180;
 const MAX_STORED_TOOL_INPUT = 2400;
 const MAX_STORED_TOOL_OUTPUT = 4000;
+
+export function compactToolTitle(title: string | undefined, maxLen = MAX_TOOL_TITLE): string {
+  if (!title) return "";
+  const oneLine = title.replace(/\s+/g, " ").trim();
+  if (oneLine.length <= maxLen) return oneLine;
+  return `${oneLine.slice(0, maxLen - 1)}…`;
+}
 
 function trimStoredTool(text: string | undefined, maxLen: number): string | undefined {
   if (!text || text.length <= maxLen) return text;
@@ -81,6 +89,68 @@ export function deleteThread(id: string) {
   next.delete(id);
   persist(next);
   threads.delete(id);
+}
+
+function isSameOrInsidePath(base: string, candidate: string): boolean {
+  if (candidate === base) return true;
+  const prefix = base.endsWith(path.sep) ? base : base + path.sep;
+  return candidate.startsWith(prefix);
+}
+
+function replacePathPrefix(candidate: string, oldPath: string, newPath: string): string {
+  if (candidate === oldPath) return newPath;
+  const prefix = oldPath.endsWith(path.sep) ? oldPath : oldPath + path.sep;
+  if (candidate.startsWith(prefix)) return newPath + candidate.slice(oldPath.length);
+  return candidate;
+}
+
+export function migrateThreadsProjectPath(oldPath: string, newPath: string): string[] {
+  if (!oldPath || !newPath || oldPath === newPath) return [];
+  const next = new Map(threads);
+  const updatedIds: string[] = [];
+  const now = new Date().toISOString();
+  for (const [id, rawThread] of next.entries()) {
+    if (!isSameOrInsidePath(oldPath, rawThread.projectPath)) continue;
+    const thread = structuredClone(rawThread);
+    thread.projectPath = replacePathPrefix(thread.projectPath, oldPath, newPath);
+    for (const msg of thread.messages) {
+      if (!msg.attachments?.length) continue;
+      for (const att of msg.attachments) {
+        if (att.path && isSameOrInsidePath(oldPath, att.path)) {
+          att.path = replacePathPrefix(att.path, oldPath, newPath);
+          att.url = `/api/files/raw?path=${encodeURIComponent(att.path)}`;
+        }
+      }
+    }
+    thread.updatedAt = now;
+    next.set(id, thread);
+    updatedIds.push(id);
+  }
+  if (updatedIds.length > 0) {
+    persist(next);
+    for (const id of updatedIds) {
+      threads.set(id, next.get(id)!);
+    }
+  }
+  return updatedIds;
+}
+
+export function deleteThreadsByProject(projectPath: string, owner?: string): Thread[] {
+  const next = new Map(threads);
+  const removed: Thread[] = [];
+  for (const [id, thread] of next.entries()) {
+    if (owner !== undefined && thread.owner !== owner) continue;
+    if (!isSameOrInsidePath(projectPath, thread.projectPath)) continue;
+    removed.push(structuredClone(thread));
+    next.delete(id);
+  }
+  if (removed.length > 0) {
+    persist(next);
+    for (const t of removed) {
+      threads.delete(t.id);
+    }
+  }
+  return removed;
 }
 
 export function ownedThread(owner: string, id: string): Thread {

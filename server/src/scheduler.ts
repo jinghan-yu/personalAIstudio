@@ -548,6 +548,49 @@ export function internalStopPatrol(owner: string, idOrThreadId: string): boolean
   return false;
 }
 
+function isSameOrInsideSchedulePath(base: string, candidate: string): boolean {
+  if (candidate === base) return true;
+  const prefix = base.endsWith(path.sep) ? base : base + path.sep;
+  return candidate.startsWith(prefix);
+}
+
+export function migrateSchedulesProjectPath(oldPath: string, newPath: string): number {
+  if (!oldPath || !newPath || oldPath === newPath) return 0;
+  let count = 0;
+  const nowIso = new Date().toISOString();
+  const prefix = oldPath.endsWith(path.sep) ? oldPath : oldPath + path.sep;
+  for (const task of schedulesCache) {
+    if (task.projectPath === oldPath) {
+      task.projectPath = newPath;
+      task.updatedAt = nowIso;
+      count += 1;
+    } else if (task.projectPath.startsWith(prefix)) {
+      task.projectPath = newPath + task.projectPath.slice(oldPath.length);
+      task.updatedAt = nowIso;
+      count += 1;
+    }
+  }
+  if (count > 0) saveAll();
+  return count;
+}
+
+export function deleteSchedulesForProject(
+  projectPath: string,
+  owner?: string,
+  deletedThreadIds?: Set<string>
+): number {
+  const before = schedulesCache.length;
+  schedulesCache = schedulesCache.filter((task) => {
+    if (owner !== undefined && task.owner !== owner) return true;
+    if (isSameOrInsideSchedulePath(projectPath, task.projectPath)) return false;
+    if (deletedThreadIds && task.threadId && deletedThreadIds.has(task.threadId)) return false;
+    return true;
+  });
+  const removed = before - schedulesCache.length;
+  if (removed > 0) saveAll();
+  return removed;
+}
+
 export function updateScheduleHandler(req: Request, res: Response) {
   const task = ownedSchedule(req.user.username, String(req.params.id));
   const b = req.body ?? {};
