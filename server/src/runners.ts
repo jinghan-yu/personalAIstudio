@@ -524,6 +524,9 @@ class Parser {
   adoptedScheduleSummary = "";
   agyFinalReplyDone = false;
   lastEventWasActivity = false;
+  onClaudeTurnActivity?: () => void;
+  onClaudeBgTasksChanged?: (tasks: Array<{ task_id?: string }>) => void;
+  onClaudeBgTaskEvent?: (kind: "started" | "ended", taskId: string) => void;
   onClaudeUserReplay?: () => void;
   onClaudeResult?: (isError: boolean) => void;
 
@@ -729,6 +732,7 @@ class Parser {
   private claude(event: JsonObject) {
     const isSubagent = Boolean(event.parent_tool_use_id);
     if (event.type === "system" && event.subtype === "init") {
+      this.onClaudeTurnActivity?.();
       this.session(event.session_id);
       if (
         typeof event.model === "string" &&
@@ -739,10 +743,43 @@ class Parser {
         this.run.assistant.model = event.model;
       }
     }
+    if (event.type === "system" && event.subtype === "status" && event.status === "requesting") {
+      this.onClaudeTurnActivity?.();
+    }
+    if (event.type === "system" && event.subtype === "background_tasks_changed" && Array.isArray(event.tasks)) {
+      this.onClaudeBgTasksChanged?.(event.tasks);
+    }
+    if (
+      event.type === "system" &&
+      event.subtype === "task_started" &&
+      event.is_backgrounded === true &&
+      typeof event.task_id === "string" &&
+      event.task_id
+    ) {
+      this.onClaudeBgTaskEvent?.("started", event.task_id);
+    }
+    if (
+      event.type === "system" &&
+      event.subtype === "task_notification" &&
+      typeof event.task_id === "string" &&
+      event.task_id
+    ) {
+      this.onClaudeBgTaskEvent?.("ended", event.task_id);
+    }
+    if (
+      event.type === "system" &&
+      event.subtype === "task_updated" &&
+      typeof event.task_id === "string" &&
+      event.task_id &&
+      ["completed", "failed", "stopped", "killed", "cancelled"].includes(String(event.patch?.status || ""))
+    ) {
+      this.onClaudeBgTaskEvent?.("ended", event.task_id);
+    }
     if (event.type === "rate_limit_event" && event.rate_limit_info && typeof event.rate_limit_info === "object") {
       persistClaudeRateLimit(event.rate_limit_info, event.written_at);
     }
     if (event.type === "stream_event" && !isSubagent) {
+      this.onClaudeTurnActivity?.();
       const stream = event.event;
       if (stream?.type === "message_start") {
         this.streamedText = false;
@@ -761,6 +798,9 @@ class Parser {
         this.streamedThinking ||= Boolean(stream.delta.thinking);
         this.text("thinking_delta", stream.delta.thinking, first);
       }
+    }
+    if (event.type === "assistant" && !isSubagent) {
+      this.onClaudeTurnActivity?.();
     }
     if (event.type === "user" && event.isReplay === true) {
       this.onClaudeUserReplay?.();
@@ -1227,37 +1267,104 @@ async function attemptClaudeStreamJson(
     stderr = (stderr + chunk).slice(-4096);
   });
 
+  const activeBgTasks = new Set<string>();
+  let hasAuthoritativeBgList = false;
+  let authoritativeBgCount = 0;
   let unreplayedUserMsgs = 0;
   let replayCount = 0;
+  let turnInFlight = false;
   let stdinClosing = false;
+  let bgDrainCloseTimer: NodeJS.Timeout | undefined;
+
+  const activeBgCount = () =>
+    hasAuthoritativeBgList ? authoritativeBgCount : activeBgTasks.size;
+
+  const clearBgDrainTimer = () => {
+    if (bgDrainCloseTimer) {
+      clearTimeout(bgDrainCloseTimer);
+      bgDrainCloseTimer = undefined;
+    }
+  };
+
+  const closeClaudeStdin = () => {
+    clearBgDrainTimer();
+    if (stdinClosing) return;
+    stdinClosing = true;
+    run.steerClosed = true;
+    run.steerHandler = undefined;
+    try {
+      child.stdin?.end();
+    } catch {
+      // ignore
+    }
+  };
+
+  const scheduleBgDrainCloseIfIdle = () => {
+    clearBgDrainTimer();
+    if (stdinClosing || turnInFlight || unreplayedUserMsgs > 0 || activeBgCount() > 0) return;
+    bgDrainCloseTimer = setTimeout(() => {
+      bgDrainCloseTimer = undefined;
+      if (!stdinClosing && !turnInFlight && unreplayedUserMsgs <= 0 && activeBgCount() <= 0) {
+        closeClaudeStdin();
+      }
+    }, 4000);
+    bgDrainCloseTimer.unref();
+  };
 
   const writeUserMessage = (text: string) => {
     if (stdinClosing || !child.stdin || child.stdin.destroyed || child.stdin.writableEnded) {
       throw new Error("RUN_CLOSING");
     }
+    clearBgDrainTimer();
+    turnInFlight = true;
     unreplayedUserMsgs += 1;
     const line = JSON.stringify({ type: "user", message: { role: "user", content: text } });
     child.stdin.write(`${line}\n`);
   };
 
+  parser.onClaudeTurnActivity = () => {
+    clearBgDrainTimer();
+    turnInFlight = true;
+  };
+
+  parser.onClaudeBgTasksChanged = (tasks) => {
+    hasAuthoritativeBgList = true;
+    authoritativeBgCount = tasks.length;
+    activeBgTasks.clear();
+    for (const t of tasks) {
+      if (typeof t?.task_id === "string" && t.task_id) activeBgTasks.add(t.task_id);
+    }
+    if (authoritativeBgCount > 0) {
+      clearBgDrainTimer();
+    } else {
+      scheduleBgDrainCloseIfIdle();
+    }
+  };
+
+  parser.onClaudeBgTaskEvent = (kind, taskId) => {
+    if (kind === "started") {
+      activeBgTasks.add(taskId);
+      clearBgDrainTimer();
+    } else {
+      activeBgTasks.delete(taskId);
+      if (!hasAuthoritativeBgList) scheduleBgDrainCloseIfIdle();
+    }
+  };
+
   parser.onClaudeUserReplay = () => {
     unreplayedUserMsgs = Math.max(0, unreplayedUserMsgs - 1);
     replayCount += 1;
+    clearBgDrainTimer();
+    turnInFlight = true;
     if (replayCount > 1) {
       parser.resetClaudeTurnFlags();
     }
   };
 
   parser.onClaudeResult = (isError: boolean) => {
-    if (isError || unreplayedUserMsgs <= 0) {
-      stdinClosing = true;
-      run.steerClosed = true;
-      run.steerHandler = undefined;
-      try {
-        child.stdin?.end();
-      } catch {
-        // ignore
-      }
+    turnInFlight = false;
+    if (isError || (unreplayedUserMsgs <= 0 && activeBgCount() <= 0)) {
+      closeClaudeStdin();
     } else {
       parser.resetClaudeTurnFlags();
     }
@@ -1274,6 +1381,7 @@ async function attemptClaudeStreamJson(
 
   const output = readOutput(child, parser).then(() => undefined, cause => cause as Error);
   const [{ code, error }, outputError] = await Promise.all([closed, output]);
+  clearBgDrainTimer();
   stdinClosing = true;
   run.steerClosed = true;
   run.steerHandler = undefined;

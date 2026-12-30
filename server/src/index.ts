@@ -398,6 +398,9 @@ api.post("/threads/:id/messages", async (req, res) => {
     for (let i = 0; i < 12 && getActive(thread.id); i++) {
       await new Promise((r) => setTimeout(r, 30));
     }
+    if (getActive(thread.id)) {
+      throw new HttpError(409, "当前运行实例的输入通道已关闭，暂无法途中插话，请等待本轮结束或手动停止后重试");
+    }
     const freshThread = ownedThread(req.user.username, req.params.id);
     res.json(startRun(req.user, freshThread, engine, content, mode, files, safeModel, safeEffort));
     return;
